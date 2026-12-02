@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { foldText } from "../core/folding-engine.ts";
+import { runIsolatedTask } from "../core/subagent-isolation.ts";
 import { getRequestLog, getStats, orchestrate } from "../core/orchestrator.ts";
 import { buildRequestMemoryPack } from "../core/memos-memory-source.ts";
 import type { GuardianRequest } from "../core/types.ts";
@@ -263,6 +264,31 @@ program
 			return c.json(result);
 		});
 
+		// Isolated subtask: subagent-style context separation. The caller sends a
+		// task plus a small brief; nothing from its transcript is forwarded, and
+		// only a bounded report comes back.
+		app.post("/api/v1/subagent", async (c) => {
+			const body = await c.req.json().catch(() => null);
+			if (!body || typeof body.task !== "string" || body.task.trim() === "") {
+				return c.json({ error: "task is required" }, 400);
+			}
+			try {
+				const result = await runIsolatedTask({
+					task: body.task,
+					system: body.system,
+					context: body.context,
+					model: body.model ?? process.env.GUARDIAN_MODEL,
+					maxReportTokens: body.max_report_tokens,
+					maxInputTokens: body.max_input_tokens,
+					parentTokens: body.parent_tokens,
+				});
+				return c.json(result);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return c.json({ error: message }, 502);
+			}
+		});
+
 		// Startup banner — the same visual grammar as the splash, compacted to
 		// a single slab so it doesn't clear the scrollback the server logs into.
 		ui.blank();
@@ -281,6 +307,7 @@ program
 		ui.keys([
 			["GET /health", "liveness"],
 			["POST /v1/chat/completions", "proxy"],
+			["POST /api/v1/subagent", "isolated subtask"],
 		]);
 		ui.blank();
 		ui.tip("guardian dash", "to open the analytics dashboard");

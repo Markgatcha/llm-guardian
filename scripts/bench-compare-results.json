@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-12-02T04:58:40.841Z",
+  "note": "Modeled preambles: harnesses were not executed. Baselines from Systima and @pidotdev; costs from the Harness Leaderboard.",
+  "rows": [
+    {
+      "harness": "Claude Code",
+      "publishedFirstTurnTokens": 32800,
+      "guardianFirstTurnTokens": 1365,
+      "reductionPct": 96,
+      "costPerTrialUsd": 0.53,
+      "claim": false,
+      "inputPayloadBefore": 33529
+    },
+    {
+      "harness": "OpenCode",
+      "publishedFirstTurnTokens": 6900,
+      "guardianFirstTurnTokens": 1365,
+      "reductionPct": 80,
+      "costPerTrialUsd": 0.43,
+      "claim": false,
+      "inputPayloadBefore": 8203
+    },
+    {
+      "harness": "Pi",
+      "publishedFirstTurnTokens": 1200,
+      "guardianFirstTurnTokens": 1064,
+      "reductionPct": 11,
+      "costPerTrialUsd": 0.43,
+      "claim": true,
+      "inputPayloadBefore": 1436
+    }
+  ]
+}

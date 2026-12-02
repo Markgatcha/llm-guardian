@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Isolated subtasks (subagent-style context separation)**: `POST /api/v1/subagent`
+  takes a task plus an optional brief and runs it in a fresh two-message context
+  — the caller's transcript is never forwarded — returning only a bounded report
+  and isolation metrics (`inputTokens`, `parentTokens`, `tokensAvoided`). Core
+  helpers in `src/core/subagent-isolation.ts`; oversized briefs are truncated and
+  flagged rather than silently dropped.
+- **`bench:compare`**: replays the published first-turn preamble shapes of
+  Claude Code (32,800 tok), OpenCode (6,900) and Pi (1,200, author's claim)
+  through the pipeline. Guardian takes the Claude Code shape to 1,365 tokens
+  (−96%) and the OpenCode shape to 1,365 (−80%), and leaves Pi's already-minimal
+  shape at 1,064 (−11%). Model-free, and explicitly not a run of those harnesses.
 - **Sticky prefix-affinity routing**: `CompletionRequest.sessionId` is sent as
   OpenRouter `session_id` (only for OpenRouter base URLs) and derived from the
   conversation key, so a conversation stays on the upstream provider that holds

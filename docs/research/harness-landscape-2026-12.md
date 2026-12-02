@@ -411,7 +411,52 @@ alongside `toolDedupe*` metrics. This is the 84% term from §7.3: visible now,
 not yet optimized. The next step is to aggregate it in `/stats` and flag
 repeated identical tool calls at the trajectory level.
 
-## 9. Caveats
+## 9. Subagent isolation and a head-to-head comparison
+
+### 9.1 The subagent pattern we did not have
+
+Claude Code's docs state the reason plainly: use a subagent when a side task
+"would flood your main conversation with search results, logs, or file contents
+you won't reference again: the subagent does that work in its own context and
+returns only the summary." OpenCode models the same thing as an agent with its
+own system prompt, model and permissions
+(<https://opencode.ai/docs/agents/>, <https://code.claude.com/docs/en/sub-agents>).
+
+A gateway cannot spawn processes, but it can enforce the boundary, so that is
+what we added:
+
+- `src/core/subagent-isolation.ts` — `buildIsolatedMessages()` (pure) builds a
+  two-message context from a task plus an optional brief, never the parent
+  transcript. `runIsolatedTask()` runs it and clamps the reply to a report
+  budget, returning `inputTokens`, `parentTokens` and `tokensAvoided`.
+- `POST /api/v1/subagent` — any harness can call it: send `task`, an optional
+  `context` brief and `parent_tokens`; get back only the report plus isolation
+  metrics. Oversized briefs are truncated (and flagged), never silently dropped.
+
+### 9.2 Guardian against the published harness preambles
+
+`bench:compare` takes each harness's measured first-turn preamble shape and
+replays it through the pipeline. It does not run those harnesses, and says so.
+
+| Harness | Shape tokens | After Guardian | Published | Delta | Cost/trial |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | 33,529 | **1,365** | 32,800 | **−96%** | $0.53 |
+| OpenCode | 8,203 | **1,365** | 6,900 | **−80%** | $0.43 |
+| Pi | 1,436 | 1,064 | 1,200* | −11% | $0.43 |
+
+*Pi's figure is its author's claim, not a measured artifact. Sources: Systima
+(2026-07-12), @pidotdev, Harness Leaderboard (read 2026-12-02).
+
+The shape of the result matters more than any single number: Guardian's benefit
+scales with how much preamble the client ships. It takes a Claude-Code-sized
+preamble to roughly a third of Pi's, and it leaves an already-minimal harness
+alone. It cannot make a 1.2k-token harness cheaper than it already is.
+
+Caveat: this is a replay of published preamble sizes through our pipeline. It
+measures input payload, not task success, and it is not a substitute for running
+both harnesses on the same tasks.
+
+## 10. Caveats
 
 - The Harness Leaderboard numbers are third-party and publish every trajectory;
   the OMH/omp table, the Pi/OpenCode video and the 89-run table are self-reported
