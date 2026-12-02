@@ -193,6 +193,34 @@ describe("preparePipeline", () => {
 		expect(out.optimization.toolPruningApplied).toBeFalsy();
 	});
 
+	it("honours GUARDIAN_MAX_TOOLS so the exposed tool surface is tunable", () => {
+		const tools = Array.from({ length: 12 }, (_, i) => tool(`tool_${i}`));
+		const messages = [{ role: "user" as const, content: "run the test suite" }];
+		const before = process.env.GUARDIAN_MAX_TOOLS;
+		try {
+			process.env.GUARDIAN_MAX_TOOLS = "4";
+			const out = preparePipeline(req({ tools, messages }));
+			expect((out.tools ?? []).length).toBeLessThanOrEqual(4);
+		} finally {
+			if (before === undefined) delete process.env.GUARDIAN_MAX_TOOLS;
+			else process.env.GUARDIAN_MAX_TOOLS = before;
+		}
+	});
+
+	it("falls back to the default ceiling when GUARDIAN_MAX_TOOLS is invalid", () => {
+		const tools = Array.from({ length: 12 }, (_, i) => tool(`tool_${i}`));
+		const messages = [{ role: "user" as const, content: "run the test suite" }];
+		const before = process.env.GUARDIAN_MAX_TOOLS;
+		try {
+			process.env.GUARDIAN_MAX_TOOLS = "not-a-number";
+			const out = preparePipeline(req({ tools, messages }));
+			expect((out.tools ?? []).length).toBeLessThanOrEqual(8);
+		} finally {
+			if (before === undefined) delete process.env.GUARDIAN_MAX_TOOLS;
+			else process.env.GUARDIAN_MAX_TOOLS = before;
+		}
+	});
+
 	it("keeps the same stages for a request with no opt-ins", () => {
 		const out = preparePipeline(
 			req({ messages: [{ role: "user", content: "hello there, build the app" }] }),

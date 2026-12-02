@@ -43,6 +43,19 @@ export const PIPELINE_LIMITS = {
 	maxTools: 8,
 } as const;
 
+/**
+ * Tool-gating ceiling. Defaults to PIPELINE_LIMITS.maxTools, overridable with
+ * GUARDIAN_MAX_TOOLS so a deployment can tune the exposed tool surface without
+ * a code change. Harness comparisons point the same way: the minimal harnesses
+ * that win on coding benchmarks expose 4-8 tools, not the whole catalog.
+ */
+export function maxToolCount(): number {
+	const raw = process.env.GUARDIAN_MAX_TOOLS;
+	if (raw === undefined) return PIPELINE_LIMITS.maxTools;
+	const parsed = Number.parseInt(raw, 10);
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : PIPELINE_LIMITS.maxTools;
+}
+
 export interface PipelineResult {
 	/** Messages after every stage, ready to send (cache breakpoints stamped). */
 	messages: ChatMessage[];
@@ -175,7 +188,7 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 		const lastUser =
 			workingMessages.filter((m) => m.role === "user").pop()?.content || "";
 		const gated = gateTools(request.tools, lastUser, {
-			maxTools: PIPELINE_LIMITS.maxTools,
+			maxTools: maxToolCount(),
 		});
 		if (gated.removed > 0) {
 			workingTools = gated.tools;

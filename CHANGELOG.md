@@ -4,6 +4,13 @@
 
 ### Added
 
+- **`GUARDIAN_MAX_TOOLS`** overrides the tool-gating ceiling (default 8) without
+  a code change, so a deployment can expose a smaller tool surface. Harness
+  comparisons point the same way: the minimal coding harnesses that win expose
+  4–8 tools, not the whole catalog.
+- **`docs/research/harness-landscape-2026-12.md`** — sourced notes on same-model
+  harness comparisons (OMH vs omp vs vanilla Hermes; Grok Code Fast 1 6.7% →
+  68.3%) and what Guardian should copy from them.
 - **Deterministic tool-output pruning** (`src/core/tool-output-pruner.ts`), now a
   pipeline stage: the newest ~15k tokens of tool results stay verbatim, older
   ones collapse to `[Old tool result content cleared]` so the model can still
