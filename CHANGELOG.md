@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Sticky prefix-affinity routing**: `CompletionRequest.sessionId` is sent as
+  OpenRouter `session_id` (only for OpenRouter base URLs) and derived from the
+  conversation key, so a conversation stays on the upstream provider that holds
+  its prompt cache. Prefix caching is only reusable when routing is sticky.
+- **Duplicate tool-result collapse** (`dedupeToolOutputs`): an identical tool
+  result (same tool name and bytes, ≥64 tokens) becomes a pointer to the first
+  occurrence. Measured: 10,658 → 8,558 tokens (−20%) on a transcript with two
+  re-reads; reported as `toolDedupe*` metrics.
+- **Trajectory telemetry**: every request records `turnCount` and
+  `toolCallCount`, the term that explains most coding-agent cost variance.
 - **Cache-aware rewriting** (`src/core/conversation-cache.ts`): set
   `conversationId` and a continuing conversation re-sends the compiled prefix
   byte-for-byte while only the appended tail is optimized; the tool block is

@@ -287,6 +287,16 @@ export interface OptimizationMetrics {
 	toolPruningCount?: number;
 	/** Tokens reclaimed by clearing old tool results. */
 	toolPruningTokensSaved?: number;
+	/** True if identical tool results were collapsed to a reference. */
+	toolDedupeApplied?: boolean;
+	/** Number of duplicate tool results replaced. */
+	toolDedupeCount?: number;
+	/** Tokens reclaimed by collapsing duplicate tool results. */
+	toolDedupeTokensSaved?: number;
+	/** User + assistant turns in the incoming request. */
+	turnCount?: number;
+	/** Tool results in the incoming request. */
+	toolCallCount?: number;
 	/** True if Tool Gating filtered the catalog before the call. */
 	toolGatingApplied?: boolean;
 	/** Number of tool schemas dropped by Tool Gating. */
@@ -348,6 +358,12 @@ export interface CompletionRequest {
 	 * local runtimes (LM Studio) and OpenRouter's reasoning models.
 	 */
 	reasoning?: { effort?: "none" | "low" | "medium" | "high" } | false;
+	/**
+	 * Sticky-routing key. Sent as OpenRouter `session_id` so requests sharing a
+	 * conversation prefix land on the same upstream provider, which is what makes
+	 * the prompt cache reusable across turns (prefix-aware routing).
+	 */
+	sessionId?: string;
 }
 
 export interface CompletionResponse {

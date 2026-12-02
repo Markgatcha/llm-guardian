@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { pruneToolOutputs, TOOL_PRUNE_MARKER } from "./tool-output-pruner.ts";
+import {
+	dedupeToolOutputs,
+	pruneToolOutputs,
+	TOOL_PRUNE_MARKER,
+} from "./tool-output-pruner.ts";
 import type { ChatMessage } from "./types.ts";
 
 /** ~`tokens` estimated tokens of opaque text. */
@@ -69,5 +73,48 @@ describe("tool-output-pruner", () => {
 		const twice = pruneToolOutputs(once.messages, { protectTokens: 1000 });
 		expect(twice.applied).toBe(false);
 		expect(twice.tokensSaved).toBe(0);
+	});
+});
+
+
+describe("dedupeToolOutputs", () => {
+	const body = `file body ${"const value = readConfig(); ".repeat(80)}`;
+	const messages = [
+		{ role: "user" as const, content: "read the config twice" },
+		{ role: "tool" as const, name: "read_file", content: body },
+		{ role: "assistant" as const, content: "read it again" },
+		{ role: "tool" as const, name: "read_file", content: body },
+	];
+
+	it("collapses an identical result to a reference", () => {
+		const result = dedupeToolOutputs(messages);
+		expect(result.applied).toBe(true);
+		expect(result.deduped).toBe(1);
+		expect(result.tokensSaved).toBeGreaterThan(0);
+		expect(result.messages[1].content).toBe(body);
+		expect(result.messages[3].content).toContain("Duplicate of tool result");
+	});
+
+	it("leaves small results alone", () => {
+		const small = [
+			{ role: "tool" as const, name: "t", content: "ok" },
+			{ role: "tool" as const, name: "t", content: "ok" },
+		];
+		const result = dedupeToolOutputs(small);
+		expect(result.applied).toBe(false);
+		expect(result.messages[1].content).toBe("ok");
+	});
+
+	it("does not merge results from different tools", () => {
+		const cross = [
+			{ role: "tool" as const, name: "read_file", content: body },
+			{ role: "tool" as const, name: "grep", content: body },
+		];
+		expect(dedupeToolOutputs(cross).deduped).toBe(0);
+	});
+
+	it("is idempotent", () => {
+		const once = dedupeToolOutputs(messages);
+		expect(dedupeToolOutputs(once.messages).applied).toBe(false);
 	});
 });

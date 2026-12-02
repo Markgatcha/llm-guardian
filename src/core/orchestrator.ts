@@ -172,6 +172,8 @@ export async function orchestrate(
 		stream: false,
 		tools: workingTools,
 		tokenEfficientTools: useTokenEfficientTools,
+		// Sticky routing: same conversation -> same upstream provider -> warm cache.
+		sessionId: cachePlan.key.replace(/^(?:id|prefix):/, ""),
 	});
 
 	// ── Step 8: Record Analytics ──────────────────────────────────────────────
@@ -283,6 +285,7 @@ export async function* orchestrateStream(
 		maxTokens: request.maxTokens,
 		stream: true,
 		tools: workingTools,
+		sessionId: cachePlan.key.replace(/^(?:id|prefix):/, ""),
 	});
 
 	let result = await stream.next();

@@ -80,3 +80,60 @@ export function pruneToolOutputs(
 }
 
 export default { pruneToolOutputs, TOOL_PRUNE_MARKER };
+
+
+export interface DedupeOptions {
+	/** Only dedupe results at least this many tokens. Default 64. */
+	minTokens?: number;
+}
+
+export interface DedupeResult {
+	messages: ChatMessage[];
+	deduped: number;
+	tokensSaved: number;
+	applied: boolean;
+}
+
+/**
+ * Replace repeated tool output with a reference to the first occurrence.
+ *
+ * Agents re-read the same file or re-run the same query surprisingly often, and
+ * every copy is re-sent on every subsequent turn (the transcript is the
+ * per-step cost). Identical content carries no new information, so the later
+ * copy collapses to a pointer. Small results are left alone: the marker costs
+ * about as much as the content.
+ */
+export function dedupeToolOutputs(
+	messages: readonly ChatMessage[],
+	options: DedupeOptions = {},
+): DedupeResult {
+	const minTokens = options.minTokens ?? 64;
+	const firstSeen = new Map<string, number>();
+	const result = [...messages];
+	let deduped = 0;
+	let tokensSaved = 0;
+
+	for (let i = 0; i < result.length; i++) {
+		const message = result[i];
+		if (message.role !== "tool") continue;
+		const tokens = estimateTokens(message.content);
+		if (tokens < minTokens) continue;
+		const key = `${message.name ?? ""}\u0000${message.content}`;
+		const earlier = firstSeen.get(key);
+		if (earlier === undefined) {
+			firstSeen.set(key, i);
+			continue;
+		}
+		const marker = `[Duplicate of tool result #${earlier + 1} — identical content]`;
+		tokensSaved += Math.max(0, tokens - estimateTokens(marker));
+		result[i] = { ...message, content: marker };
+		deduped++;
+	}
+
+	return {
+		messages: result,
+		deduped,
+		tokensSaved,
+		applied: deduped > 0,
+	};
+}

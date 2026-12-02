@@ -1,12 +1,12 @@
 {
-  "generatedAt": "2026-12-02T04:43:24.342Z",
+  "generatedAt": "2026-12-02T04:55:47.542Z",
   "samples": 200,
   "latencyBudgetMs": 30,
   "minCompressionRatio": 1.5,
   "meanCompressionRatio": 7.452,
   "meanFirstTurnPayloadReductionPct": 81.762,
-  "meanP95LatencyMs": 7.943,
-  "meanP99LatencyMs": 10.896,
+  "meanP95LatencyMs": 7.743,
+  "meanP99LatencyMs": 10.923,
   "perConversation": [
     {
       "originalTokens": 249,
@@ -16,9 +16,9 @@
       "payloadAfter": 872,
       "toolTokensBefore": 3261,
       "toolTokensAfter": 653,
-      "p50Ms": 1.601,
-      "p95Ms": 2.644,
-      "p99Ms": 4.824
+      "p50Ms": 1.685,
+      "p95Ms": 2.762,
+      "p99Ms": 6.801
     },
     {
       "originalTokens": 194,
@@ -28,9 +28,9 @@
       "payloadAfter": 807,
       "toolTokensBefore": 3261,
       "toolTokensAfter": 653,
-      "p50Ms": 1.428,
-      "p95Ms": 2.361,
-      "p99Ms": 5.321
+      "p50Ms": 1.501,
+      "p95Ms": 2.51,
+      "p99Ms": 4.541
     },
     {
       "originalTokens": 29281,
@@ -40,9 +40,9 @@
       "payloadAfter": 2120,
       "toolTokensBefore": 3261,
       "toolTokensAfter": 653,
-      "p50Ms": 15.601,
-      "p95Ms": 18.823,
-      "p99Ms": 22.544
+      "p50Ms": 15.381,
+      "p95Ms": 17.958,
+      "p99Ms": 21.428
     }
   ]
 }

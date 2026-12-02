@@ -186,6 +186,11 @@ export async function complete(
 	// Reasoning control: per-call overrides the adapter default.
 	const reasoning = request.reasoning ?? defaultReasoning;
 	if (reasoning) body.reasoning = reasoning;
+	// Prefix-affinity routing: a stable session id keeps a conversation on the
+	// same upstream provider so its prompt cache is actually reusable.
+	if (request.sessionId && baseUrl.includes("openrouter.ai")) {
+		body.session_id = request.sessionId;
+	}
 
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
@@ -260,6 +265,9 @@ export async function* completeStream(
 		})),
 		stream: true,
 	};
+	if (request.sessionId && baseUrl.includes("openrouter.ai")) {
+		body.session_id = request.sessionId;
+	}
 
 	if (request.temperature !== undefined) body.temperature = request.temperature;
 	if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;

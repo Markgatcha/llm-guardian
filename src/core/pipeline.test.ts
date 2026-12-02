@@ -265,6 +265,25 @@ describe("preparePipeline", () => {
 		expect(out.tools).toEqual(locked);
 	});
 
+	it("collapses duplicate tool results and records trajectory shape", () => {
+		const body = `file body ${"const value = readConfig(); ".repeat(80)}`;
+		const out = preparePipeline(
+			req({
+				messages: [
+					{ role: "user", content: "read the config" },
+					{ role: "tool", name: "read_file", content: body },
+					{ role: "assistant", content: "reading it again" },
+					{ role: "tool", name: "read_file", content: body },
+				],
+			}),
+		);
+		expect(out.optimization.toolDedupeApplied).toBe(true);
+		expect(out.optimization.toolDedupeCount).toBe(1);
+		expect(out.optimization.toolDedupeTokensSaved ?? 0).toBeGreaterThan(0);
+		expect(out.optimization.turnCount).toBe(2);
+		expect(out.optimization.toolCallCount).toBe(2);
+	});
+
 	it("keeps the same stages for a request with no opt-ins", () => {
 		const out = preparePipeline(
 			req({ messages: [{ role: "user", content: "hello there, build the app" }] }),

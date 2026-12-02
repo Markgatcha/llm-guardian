@@ -156,3 +156,43 @@ describe("openrouter-adapter", () => {
     });
   });
 });
+
+
+describe("sticky routing", () => {
+	it("sends session_id on OpenRouter", async () => {
+		let captured: Record<string, unknown> = {};
+		globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+			captured = JSON.parse(String(init?.body ?? "{}"));
+			return new Response(
+				JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: {} }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof fetch;
+
+		await complete({
+			model: "anthropic/claude-sonnet-4-5",
+			messages: [{ role: "user", content: "hi" }],
+			sessionId: "conv-abc",
+		});
+		expect(captured.session_id).toBe("conv-abc");
+	});
+
+	it("omits session_id for local OpenAI-compatible runtimes", async () => {
+		configure({ baseUrl: "http://localhost:1234/v1", skipAuth: true });
+		let captured: Record<string, unknown> = {};
+		globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+			captured = JSON.parse(String(init?.body ?? "{}"));
+			return new Response(
+				JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: {} }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof fetch;
+
+		await complete({
+			model: "local/gemma",
+			messages: [{ role: "user", content: "hi" }],
+			sessionId: "conv-abc",
+		});
+		expect(captured.session_id).toBeUndefined();
+	});
+});

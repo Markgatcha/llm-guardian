@@ -22,7 +22,10 @@ import { shouldUseTokenEfficientTools, structureForCaching } from "./prompt-cach
 import { decideRetain } from "./retain-filter.ts";
 import { fuseToolMessages } from "./tool-fuser.ts";
 import { gateTools } from "./tool-gater.ts";
-import { pruneToolOutputs } from "./tool-output-pruner.ts";
+import {
+	dedupeToolOutputs,
+	pruneToolOutputs,
+} from "./tool-output-pruner.ts";
 import { compactToolSchemas } from "./tool-schema-compactor.ts";
 import type {
 	ChatMessage,
@@ -112,6 +115,15 @@ export function preparePipeline(
 	execution: PipelineExecutionPlan = {},
 ): PipelineResult {
 	const optimization = emptyOptimizationMetrics();
+	// Trajectory shape, from the raw request: turn count explains most of the
+	// cost variance in coding-agent traces (arXiv 2610.15093), so it belongs in
+	// the metrics even though no stage acts on it yet.
+	optimization.turnCount = request.messages.filter(
+		(m) => m.role === "user" || m.role === "assistant",
+	).length;
+	optimization.toolCallCount = request.messages.filter(
+		(m) => m.role === "tool",
+	).length;
 	const preservedPrefix = execution.prefix ?? [];
 	let workingMessages =
 		execution.tail === undefined || execution.tail === null
@@ -207,6 +219,21 @@ export function preparePipeline(
 			optimization.toolPruningCount = pruned.pruned;
 			optimization.toolPruningTokensSaved = pruned.tokensSaved;
 			optimization.totalTokensSaved += pruned.tokensSaved;
+		}
+
+	}
+
+	// Identical results are re-sent every turn; collapse the repeats. Lossless,
+	// so it is not gated behind the pruner's switch. Runs after pruning so the
+	// newest copies are the ones that survive.
+	{
+		const deduped = dedupeToolOutputs(workingMessages);
+		if (deduped.applied) {
+			workingMessages = deduped.messages;
+			optimization.toolDedupeApplied = true;
+			optimization.toolDedupeCount = deduped.deduped;
+			optimization.toolDedupeTokensSaved = deduped.tokensSaved;
+			optimization.totalTokensSaved += deduped.tokensSaved;
 		}
 	}
 

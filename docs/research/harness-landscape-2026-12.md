@@ -351,7 +351,67 @@ Still not done, in priority order:
 2. **Cost per solved task.** Any Guardian scorecard should weight cost, as the
    Harness Leaderboard does (30%), not report compression in isolation.
 
-## 8. Caveats
+## 8. Next architecture pass (web research, 2026-12-02)
+
+### 8.1 The prefix invariant
+
+Anthropic's own guidance is blunt: **"Prompt caching is a prefix match. Any
+change anywhere in the prefix invalidates everything after it."**
+(`anthropics/skills` → `claude-api/shared/prompt-caching.md`). Breakpoints are
+limited (up to 4), and content after a breakpoint is not cached at all
+(<https://academy.claude.com/courses/building-with-the-claude-api/rules-of-prompt-caching>).
+
+This is the strongest argument for the cache-aware path added in §7.5: on a
+continuation, the only safe rewrite is the tail.
+
+### 8.2 Sticky routing is part of caching, not a separate feature
+
+Prefix caching is only reusable if the request lands on the worker that holds
+the KV blocks:
+
+- vLLM Automatic Prefix Caching caches KV blocks so a new query "can directly
+  reuse the KV cache if it shares the same prefix"
+  (<https://docs.vllm.ai/en/stable/design/prefix_caching/>).
+- SGLang's gateway "routes by an approximate radix tree of what it has sent to
+  each worker" (<https://models.inteligile.com/articles/disaggregation-kv-cache.html>).
+- DigitalOcean calls the alternative an "inference tax": without prefix-aware
+  routing, a single-instance cache is not enough
+  (<https://www.digitalocean.com/blog/reduce-llm-inference-costs-prefix-caching>).
+
+**Implemented:** `sessionId` on `CompletionRequest`, sent as OpenRouter
+`session_id` (only when the base URL is OpenRouter), derived from the
+conversation key. Same conversation → same upstream → warm cache.
+
+### 8.3 Compaction is a cost decision, and subagents are the escape hatch
+
+- CliffCompaction (arXiv 2609.26779) frames auto-compaction as a cost trade
+  rather than a context-window emergency.
+- Glen's survey of context strategies describes the standard loop: summarize
+  near the limit, start a fresh window seeded with the summary
+  (<https://tryglen.com/blog/context-management-strategies>).
+- Claude Code's subagent docs: use one when a side task "would flood your main
+  conversation with search results, logs, or file contents you won't reference
+  again" (<https://code.claude.com/docs/en/sub-agents>).
+- Subagents can carry their own compaction threshold (`autoCompactWindow`),
+  independent of the parent (<https://startdebugging.net/2026/10/how-to-give-each-claude-code-subagent-its-own-compaction-threshold-with-autocompactwindow/>).
+
+### 8.4 Duplicate observations are pure waste
+
+Agents re-read the same file and re-run the same query. Every copy is re-sent on
+every later turn, and TurnCost already showed observation size is a secondary but
+real cost term. **Implemented:** `dedupeToolOutputs()` replaces an identical
+tool result (same tool name + same bytes, ≥64 tokens) with a pointer to the first
+occurrence. Measured on a 10-tool-result transcript with two re-reads:
+**10,658 → 8,558 tokens (−20%), 2,624 tokens reclaimed**.
+
+### 8.5 Turn telemetry, recorded but not yet acted on
+
+`preparePipeline` now records `turnCount` and `toolCallCount` on every request
+alongside `toolDedupe*` metrics. This is the 84% term from §7.3: visible now,
+not yet optimized. The next step is to aggregate it in `/stats` and flag
+repeated identical tool calls at the trajectory level.
+
+## 9. Caveats
 
 - The Harness Leaderboard numbers are third-party and publish every trajectory;
   the OMH/omp table, the Pi/OpenCode video and the 89-run table are self-reported
