@@ -285,6 +285,10 @@ export interface OptimizationMetrics {
 	toolGatingApplied?: boolean;
 	/** Number of tool schemas dropped by Tool Gating. */
 	toolGatingRemoved?: number;
+	/** True if tool descriptions/titles were shortened before sending. */
+	toolSchemaCompactionApplied?: boolean;
+	/** Tokens saved by shortening tool descriptions (input tokens, not messages). */
+	toolSchemaTokensSaved?: number;
 	/** True if Prompt Caching structured the prefix + set cache breakpoints. */
 	promptCachingApplied?: boolean;
 	/** Token count of the stable cacheable prefix (Prompt Caching). */

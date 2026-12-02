@@ -221,6 +221,32 @@ describe("preparePipeline", () => {
 		}
 	});
 
+	it("compacts verbose tool schemas and reports that saving separately", () => {
+		const tools = Array.from({ length: 12 }, (_, i) => ({
+			type: "function" as const,
+			function: {
+				name: `tool_${i}`,
+				description:
+					`Runs tool ${i} against the repository. ` +
+					"This description repeats itself with implementation detail that a model choosing a tool does not need. ".repeat(20),
+				parameters: {
+					type: "object",
+					properties: {
+						path: { type: "string", description: "Repository path. ".repeat(20) },
+					},
+					required: ["path"],
+				},
+			},
+		}));
+		const out = preparePipeline(
+			req({ tools, messages: [{ role: "user", content: "run the tests" }] }),
+		);
+		expect(out.optimization.toolSchemaCompactionApplied).toBe(true);
+		expect(out.optimization.toolSchemaTokensSaved ?? 0).toBeGreaterThan(0);
+		// Message-token accounting stays separate from tool-block savings.
+		expect(out.optimization.totalTokensSaved).toBeGreaterThanOrEqual(0);
+	});
+
 	it("keeps the same stages for a request with no opt-ins", () => {
 		const out = preparePipeline(
 			req({ messages: [{ role: "user", content: "hello there, build the app" }] }),

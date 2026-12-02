@@ -19,6 +19,7 @@ import { decideRetain } from "./retain-filter.ts";
 import { fuseToolMessages } from "./tool-fuser.ts";
 import { gateTools } from "./tool-gater.ts";
 import { pruneToolOutputs } from "./tool-output-pruner.ts";
+import { compactToolSchemas } from "./tool-schema-compactor.ts";
 import type {
 	ChatMessage,
 	GuardianRequest,
@@ -194,6 +195,19 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 			workingTools = gated.tools;
 			optimization.toolGatingApplied = true;
 			optimization.toolGatingRemoved = gated.removed;
+		}
+	}
+
+	// ── 4b. Tool-schema compaction: shrink what survives gating ──────────────
+	// Descriptions are documentation, not contract: names, types, enums and
+	// required lists are preserved. Reported separately from message savings
+	// because these tokens live in the tool block, not the transcript.
+	{
+		const compacted = compactToolSchemas(workingTools);
+		if (compacted.applied) {
+			workingTools = compacted.tools;
+			optimization.toolSchemaCompactionApplied = true;
+			optimization.toolSchemaTokensSaved = compacted.tokensSaved;
 		}
 	}
 

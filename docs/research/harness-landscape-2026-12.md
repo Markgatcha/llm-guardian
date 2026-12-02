@@ -247,7 +247,90 @@ Ranked by expected effect per unit of work:
    the cheapest at $0.30/trial. Any Guardian scorecard that ignores cost will
    reward the wrong harness.
 
-## 7. Caveats
+## 7. How the cheaper harnesses do it
+
+Searched the web for the design of the harnesses that win on cost. Three
+mechanisms recur; none of them is "compress the transcript harder".
+
+### 7.1 Keep the history linear so the prefix stays cacheable
+
+mini-swe-agent (<https://github.com/SWE-agent/mini-swe-agent>) is ~100 lines of
+Python, "does not have any tools other than bash", and "has a completely linear
+history — every step of the agent just appends to the messages". Append-only
+history is the cheapest possible prompt-cache pattern: every new turn re-sends a
+prefix that was already written to the cache.
+
+This is the opposite of what Guardian's folding and sharding stages do. They
+rewrite history, which invalidates the prefix and forces the provider to re-read
+it at miss price.
+
+### 7.2 The harness sets the bill through three numbers
+
+"What Does a Harness Buy? Tokens, Mostly." (arXiv 2610.04433,
+<https://arxiv.org/html/2610.04433v1>):
+
+- "The harness barely moves pass rate" — the win is cost, not accuracy.
+- "The harness sets the token bill, by up to 3x on the same model."
+- "The first call, the growth per step, and the step count are the three numbers
+  a harness's bill turns on."
+- "96 to 99% of input tokens in every arm on both vendor models are cache
+  hits." Zhipu charges 0.287x the miss price for a hit; DeepSeek charges 0.033x.
+  So the cached transcript dominates the bill even at a heavy discount.
+
+### 7.3 Turns explain almost all of the cost variance
+
+"TurnCost" (arXiv 2610.15093, <https://arxiv.org/abs/2610.15093>), 600 public
+coding-agent trajectories:
+
+- Median observations are only **118–286 tokens**, not the huge build logs
+  efficiency work usually targets.
+- **Turn count explains 84% of the variance in log trajectory cost; mean
+  observation size explains 4%.**
+- "The most expensive trajectories have the most turns despite having the
+  smallest observations."
+
+That is the uncomfortable result for a compression gateway: Guardian optimizes
+the 4% term. Observation compression still pays — the transcript is re-sent every
+turn, so a smaller observation compounds — but it cannot beat removing turns.
+
+### 7.4 The preamble is re-read every turn
+
+The Harness Tax (<https://igniting.github.io/harness-tax/>) measures the same
+problem from the other end: a single-shot harness "touches 36,000–71,000 context
+tokens per run: the system prompt and tool catalog are written to the prompt
+cache and then re-read on every turn of the loop."
+
+So the tool catalog is not a first-turn cost; it is a per-turn rent.
+
+### 7.5 What Guardian now does about it
+
+Implemented in this pass:
+
+- **Tool-schema compaction** (`src/core/tool-schema-compactor.ts`): after gating,
+  descriptions are reduced to their first meaningful sentence (160 chars by
+  default; a label like "Tool 0." is extended rather than kept as a stub) and
+  presentation-only `title` fields are dropped. Names, types, enums and required
+  lists are untouched, so the tool contract is unchanged. Reported separately as
+  `toolSchemaTokensSaved` because those tokens live in the tool block, not the
+  transcript. On a Claude-Code-shaped catalog (27 tools, ~29.6k tokens) gating
+  takes it to 8,763 and compaction to 1,713 — a 94% reduction in the block that
+  is re-read every turn.
+- **First-turn payload in the benchmark**: `bench:orchestrator` now reports
+  transcript + tool block before and after. Measured on the current corpus:
+  **payload 32,542 → 2,083 tokens on a 29k-token agent transcript (−93.6%)**, and
+  **−82.1% mean across the corpus**.
+
+Still not done, in priority order:
+
+1. **Cache-aware rewriting.** Skip folding/sharding when the prefix was already
+   sent in this conversation; rewriting it costs more than it saves at 0.033x–
+   0.287x hit prices. This needs per-conversation prefix state in the gateway.
+2. **Turn-level telemetry.** Record turns and cost per turn, and flag repeated
+   identical tool calls — the 84% term is invisible to Guardian today.
+3. **Cost per solved task.** Any Guardian scorecard should weight cost, as the
+   Harness Leaderboard does (30%), not report compression in isolation.
+
+## 8. Caveats
 
 - The Harness Leaderboard numbers are third-party and publish every trajectory;
   the OMH/omp table, the Pi/OpenCode video and the 89-run table are self-reported

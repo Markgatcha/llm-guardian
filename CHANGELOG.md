@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Tool-schema compaction** (`src/core/tool-schema-compactor.ts`): after gating,
+  each tool description is cut to its first meaningful sentence (160 chars by
+  default; a label like "Tool 0." is extended rather than kept as a stub) and
+  presentation-only `title` fields are dropped. Names, types, enums and required
+  lists are preserved. The saving is reported as `toolSchemaTokensSaved` so it is
+  not confused with transcript compression. Motivated by measured harness
+  overhead: 27 tools / 99,778 chars on Claude Code vs 10 / 20,856 on OpenCode.
+- **First-turn payload in `bench:orchestrator`**: transcript + tool block, before
+  and after. On the current corpus the payload drops 32,542 → 2,083 tokens on a
+  29k-token agent transcript (−93.6%), −82.1% mean.
 - **`GUARDIAN_MAX_TOOLS`** overrides the tool-gating ceiling (default 8) without
   a code change, so a deployment can expose a smaller tool surface. Harness
   comparisons point the same way: the minimal coding harnesses that win expose

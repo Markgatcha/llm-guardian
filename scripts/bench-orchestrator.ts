@@ -159,11 +159,22 @@ function runPipeline(messages: ChatMessage[], _query: string) {
     0,
   );
 
+  // First-turn payload = transcript + tool block. The tool block is re-read on
+  // every step, so it belongs in the headline even though it is not a message.
+  const toolTokensBefore = estimateTokens(JSON.stringify(CATALOG));
+  const toolTokensAfter = estimateTokens(JSON.stringify(plan.tools ?? []));
+  const payloadBefore = originalTokens + toolTokensBefore;
+  const payloadAfter = finalTokens + toolTokensAfter;
+
   return {
     originalTokens,
     finalTokens,
     ratio: originalTokens / Math.max(1, finalTokens),
     saved: plan.optimization.totalTokensSaved,
+    toolTokensBefore,
+    toolTokensAfter,
+    payloadBefore,
+    payloadAfter,
   };
 }
 
@@ -176,7 +187,7 @@ const perConv = conversations.map((c, i) => {
     last = runPipeline(c, query);
   });
   console.log(
-    `conversation[${i}] original=${last!.originalTokens} final=${last!.finalTokens} ratio=${last!.ratio.toFixed(2)}x | p50=${lat.p50Ms}ms p95=${lat.p95Ms}ms p99=${lat.p99Ms}ms`,
+    `conversation[${i}] original=${last!.originalTokens} final=${last!.finalTokens} ratio=${last!.ratio.toFixed(2)}x payload=${last!.payloadBefore}->${last!.payloadAfter} | p50=${lat.p50Ms}ms p95=${lat.p95Ms}ms p99=${lat.p99Ms}ms`,
   );
   return { ...last!, latency: lat };
 });
@@ -185,6 +196,11 @@ const meanRatio =
   perConv.reduce((s, c) => s + c.ratio, 0) / perConv.length;
 const meanP95 = perConv.reduce((s, c) => s + c.latency.p95Ms, 0) / perConv.length;
 const meanP99 = perConv.reduce((s, c) => s + c.latency.p99Ms, 0) / perConv.length;
+const meanPayloadReduction =
+  perConv.reduce(
+    (s, c) => s + (1 - c.payloadAfter / Math.max(1, c.payloadBefore)),
+    0,
+  ) / perConv.length;
 
 const results = {
   generatedAt: new Date().toISOString(),
@@ -192,12 +208,17 @@ const results = {
   latencyBudgetMs: LATENCY_BUDGET_MS,
   minCompressionRatio: MIN_COMPRESSION_RATIO,
   meanCompressionRatio: round(meanRatio),
+  meanFirstTurnPayloadReductionPct: round(meanPayloadReduction * 100),
   meanP95LatencyMs: round(meanP95),
   meanP99LatencyMs: round(meanP99),
   perConversation: perConv.map((c) => ({
     originalTokens: c.originalTokens,
     finalTokens: c.finalTokens,
     compressionRatio: round(c.ratio),
+    payloadBefore: c.payloadBefore,
+    payloadAfter: c.payloadAfter,
+    toolTokensBefore: c.toolTokensBefore,
+    toolTokensAfter: c.toolTokensAfter,
     p50Ms: c.latency.p50Ms,
     p95Ms: c.latency.p95Ms,
     p99Ms: c.latency.p99Ms,
@@ -210,7 +231,7 @@ writeFileSync(
 );
 
 console.log(
-  `\nSUMMARY: mean compression = ${results.meanCompressionRatio}x | mean p95 latency = ${results.meanP95LatencyMs}ms (budget ${LATENCY_BUDGET_MS}ms)`,
+  `\nSUMMARY: mean compression = ${results.meanCompressionRatio}x | first-turn payload -${results.meanFirstTurnPayloadReductionPct}% | mean p95 latency = ${results.meanP95LatencyMs}ms (budget ${LATENCY_BUDGET_MS}ms)`,
 );
 
 let failed = false;
