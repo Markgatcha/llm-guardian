@@ -6,7 +6,13 @@ number below is quoted from the linked post, with its own caveats.
 
 Search queries used: `atomic chat`, `opencode pi omp harness`,
 `OMP harness benchmark model`, `pi coding agent benchmark harness`,
-`OMP Gemini`, `opencode harness`.
+`OMP Gemini`, `opencode harness`, `pi vs opencode`,
+`opencode pi benchmark`, `terminal bench harness`.
+
+Method note: x.com/search URLs did not hydrate a timeline in this session;
+typing the query into the search box and pressing Enter did. Result images and
+embedded video frames were read from the page (the `0xfflock` comparison is a
+90-second video; its end frames were captured on canvas, one third per harness).
 
 ## 1. The claim is true: the harness moves the number, not just the model
 
@@ -42,6 +48,56 @@ hash, so the model never retypes the code it is changing and a stale edit is
 rejected before it touches the file), an LSP, and subagents that talk to each
 other over an in-process IRC.
 
+### Pi vs OpenCode: same model, measured
+
+@0xfflock, 2026-06-14 — <https://x.com/0xfflock/status/2066360746548842565>
+"PROOF — same model, same effort, same provider, same codebase, same prompt".
+The post embeds a 90-second video of three terminals side by side:
+Claude Code v2.1.177, Pi v0.79.3 + the `fff` extension, and OpenCode
+(the post says 0.17.3; the OpenCode footer in the video reads 1.17.7). Same
+model (Claude Opus 4.8 on Bedrock), same repo (`/dev/chromium`), same prompt:
+"analyze how [gin] isolates threads memory sharing works — no mcp, no
+subagents, just builtin tools".
+
+Frames captured from the video at ~86 s (the end of the run):
+
+| Harness | Cost | Wall time | Token load shown | Cache |
+| --- | --- | --- | --- | --- |
+| Claude Code | $0.73 | 4m 26s | 3.3k in / 6.4k out, 709k + 2.1m cache read, 22.1k + 65.2k cache write | — |
+| Pi + fff | **$0.28** | not shown in captured frames | R64k / W24k, context 2.7% of 1.0M | **91.1% hit** |
+| OpenCode | $0.43 | 2m 52s | 32.7K (3%) | — |
+
+So on the same model, same prompt and same repo, the harness changed cost by
+2.6x ($0.28 vs $0.73) and wall time by ~1.5x (2m52s vs 4m26s).
+
+Caveats: one run each; the author claims "95% reproducable" but publishes no
+repeat set; Pi's wall time is not visible in the frames captured here; the
+harnesses were not on identical versions of the task runner.
+
+### Baseline prompt overhead: ~32.8k vs ~6.9k tokens
+
+Systima, 2026-07-12 —
+<https://systima.ai/blog/claude-code-vs-opencode-token-overhead>, quoted by Pi's
+author @pidotdev ("And Pi out of the box sends less than 1.2k tokens ;)" —
+<https://x.com/pidotdev/status/2076408557486883303>).
+
+The study holds the model, machine and task fixed and measures the first-turn
+payload:
+
+| Component | Claude Code | OpenCode |
+| --- | --- | --- |
+| System prompt | 27,344 chars, 3 blocks | 9,324 chars, 1 block |
+| Tool schemas | 27 tools, 99,778 chars | 10 tools, 20,856 chars |
+| First-message scaffolding | 7,997 chars of `<system-reminder>` | none |
+| **First-turn payload** | **~32,800 tokens** | **~6,900 tokens** |
+
+4.7x difference before the model reads a single word of the user's prompt, on
+Sonnet 4.5; ~3.3x on Fable 5; whole-task totals can invert once batching beats
+serialisation (their caveat, not ours). Pi's "<1.2k tokens" claim is the author's
+own and has no independent measurement behind it.
+
+This is the number Guardian exists to attack: the preamble, not the user turn.
+
 ### Provider-owned harnesses score worst; Gemini gains most from OMP
 
 @hamzaiandafirst, 2026-11-16 — <https://x.com/hamzaiandafirst/status/2122405026207547604>
@@ -50,7 +106,87 @@ by a model provider. And older studies showed that Gemini models gained more
 performance from OMP than any other." No table attached; treat as a claim, not
 a measurement.
 
-## 2. Which harness for what (community opinion, not measurement)
+## 2. The Harness Leaderboard (the primary source)
+
+Joël Niklaus (@joelniklaus, Harness Optimization @ Hugging Face), 2026-11-05 —
+<https://x.com/joelniklaus/status/2118373808692437403>.
+Leaderboard: <https://huggingface.co/spaces/harness-hub/harness-leaderboard>
+(read 2026-12-02, v0.1.12): 28,849 trials, ~$4,746 of inference. "In each
+comparison only the harness changes: the model, provider and reasoning effort
+stay fixed, and every task gets three attempts."
+
+Models: GLM-5.3-Flash, DeepSeek-V4.1-Flash, Flint, Ripple-65B-Preview,
+Inkling 2 Mini. Benchmarks: Terminal-Bench 2.1 and DeepSWE v1.1.
+
+Overall (cost 30%, score 70%) — top of 14:
+
+| Rank | Harness | Overall | Tasks solved | Cost / trial |
+| --- | --- | --- | --- | --- |
+| 1 | **OpenCode** | **91.4** | **51.9%** | $0.43 |
+| 2 | OpenClaw | 88.4 | 43.3% | **$0.30** |
+| 3 | **Pi** | 87.9 | 49.7% | $0.43 |
+| 4 | DeepSeek Harness | 86.6 | 49.5% | $0.46 |
+| 5 | Codex | 85.8 | 47.5% | $0.42 |
+| 6 | mini-swe-agent | 85.2 | 49.3% | $0.49 |
+| 9 | Hermes Agent | 83.3 | 48.3% | $0.50 |
+| 10 | **Claude Code** | 80.6 | 47.0% | $0.53 |
+| 13 | oh-my-pi | 75.6 | 45.3% | $0.63 |
+| 14 | Antigravity CLI | 72.9 | 44.7% | $0.72 |
+
+### The best harness depends on the model
+
+Same model, rank and score per harness:
+
+| Harness | GLM-5.3-Flash | DS-V4.1-Flash | Flint | Ripple-65B | Inkling 2 Mini |
+| --- | --- | --- | --- | --- | --- |
+| OpenCode | **=1** 62.5% | **=1** 70.8% | **=1** 23.9% | **=1** 54.0% | **=1** 48.5% |
+| Pi | **=1** 61.4% | **=1** 68.0% | **=1** 21.4% | **=1** 53.7% | =8 44.0% |
+| Codex | **14** 47.3% | **=1** 69.6% | **=1** 20.5% | **=1** 55.9% | **=1** 44.2% |
+| Claude Code | **=1** 60.6% | **=1** 69.6% | 11 16.4% | =8 47.1% | =8 41.3% |
+| oh-my-pi | 10 56.4% | 12 61.5% | 7 20.0% | =8 44.1% | **=1** 44.6% |
+| OpenClaw | 10 57.5% | 12 62.1% | 7 17.0% | 14 35.3% | **=1** 44.6% |
+
+Two lines from the page matter most:
+
+- "OpenCode is the only harness tied for first on every model."
+- "On the same model, the best and the worst harness are up to 33 points apart:
+  OpenCode 48.5% vs. fx 15.9% on Inkling 2 Mini."
+
+Best-minus-worst spread per model: GLM 16 points, DeepSeek 10, Flint 20, Ripple
+21, Inkling 33. Codex swings from tied-first on DeepSeek to 14th on GLM with
+the model fixed — a harness effect and a harness x model interaction at once.
+
+### The ranking is eval-dependent
+
+Paweł Huryn (@PawelHuryn), 2026-10-20 —
+<https://x.com/PawelHuryn/status/2112571119412646370>: 89 runs, DeepSeek V4.1
+Flash 1017, high effort, 5 attempts each, 9 harnesses:
+
+| Harness | Score |
+| --- | --- |
+| Pi | **40.4** |
+| Grok Build CLI | 40.4 |
+| DeepSeek | 39.2 |
+| OpenCode 2.0 | 38.6 |
+| OpenCode | 36.6 |
+| Claude Code | 36.4 |
+| Codex | 33.2 |
+| Hermes Agent | 32 |
+| Kilo Code | 31.8 |
+
+"Based on what I tested, Pi, Grok Build CLI, and OpenCode 2.0 look like the
+strongest universal harnesses. This doesn't necessarily generalize." Note the
+inversion: Pi first here, OpenCode first on the leaderboard, and the leaderboard
+weights cost at 30%. Which harness "wins" is a property of the test set and the
+score formula, not a universal ordering.
+
+Also relevant: Terminal-Bench harnesses are still moving — @RayaneRachid_
+(2026-11-15) claims "Unharnessed", a one-tool Python-REPL harness, sets SOTA on
+Terminal-Bench 4.0; @xadisingh (2026-11-13) claims "Reason" leads on
+Terminal-Bench and DeepSWE at a fraction of the cost. Both are vendor claims
+without a linked artifact.
+
+## 3. Which harness for what (community opinion, not measurement)
 
 @luksamuk, 2026-12-02 — <https://x.com/luksamuk/status/2127945907874279869>
 - OpenCode — "if you want something well oriented to code"
@@ -59,7 +195,7 @@ a measurement.
 - OMP — "I didn't adapt it but you might like it, it really is good"
 - Closing line: "I see harnesses like Vim: everyone [configures their own]"
 
-## 3. Harness portability is becoming a product
+## 4. Harness portability is becoming a product
 
 - `michael-denyer/pstack-claude` ports one workflow to Claude Code, Codex, Pi,
   GitHub Copilot, Muse, OMP, Kimi Code CLI, Grok Build, MiniMax Code, OpenCode 2,
@@ -72,7 +208,7 @@ a measurement.
 Implication: the harness is now a distribution surface. Being the cheapest place
 to plug a model adapter is a moat.
 
-## 4. Atomic Chat's move
+## 5. Atomic Chat's move
 
 @davidcmd3d, 2026-12-02 — <https://x.com/davidcm3d/status/2127863556481687687>
 Atomic Chat quantized Mistral's Clipstral to a **569 MB Q3_K GGUF** that runs in
@@ -84,7 +220,7 @@ That is the memory/retrieval half of the same problem Guardian works on: a local
 embedding model small enough to ship with the tool. It is not a harness
 benchmark, and it does not contradict the harness findings above.
 
-## 5. What Guardian should copy
+## 6. What Guardian should copy
 
 Ranked by expected effect per unit of work:
 
@@ -101,12 +237,21 @@ Ranked by expected effect per unit of work:
    `GUARDIAN_MAX_TOOLS` instead of a hard-coded constant.
 5. **Measure harness swaps, not model swaps.** Any future Guardian claim should
    hold the model fixed and vary only the harness — that is the comparison the
-   strongest posts above make, and the one our `bench:orchestrator` can adopt.
+   strongest sources above make, and the one our `bench:orchestrator` can adopt.
+6. **Attack the preamble, not the user turn.** Systima measured ~32,800 tokens of
+   first-turn payload on Claude Code vs ~6,900 on OpenCode before the model reads
+   the prompt. That is exactly the surface Guardian rewrites; our bench should
+   report first-turn payload (messages + tool schemas) as a headline number.
+7. **Score on cost, not accuracy alone.** The leaderboard weights cost at 30%,
+   and OpenClaw ranks 2nd overall while solving only 43.3% of tasks because it is
+   the cheapest at $0.30/trial. Any Guardian scorecard that ignores cost will
+   reward the wrong harness.
 
-## 6. Caveats
+## 7. Caveats
 
-- All performance numbers here are self-reported by harness maintainers or
-  commenters, on small task sets, without published artifacts.
+- The Harness Leaderboard numbers are third-party and publish every trajectory;
+  the OMH/omp table, the Pi/OpenCode video and the 89-run table are self-reported
+  by their authors, on small task sets, without attached artifacts.
 - "Harness" is overloaded: in eval papers it means the test rig; in product
   talk it means the agent. These posts use the product sense.
 - No post found claims Atomic Chat is a coding harness; the Atomic Chat item is

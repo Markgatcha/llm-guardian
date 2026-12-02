@@ -9,8 +9,10 @@
   comparisons point the same way: the minimal coding harnesses that win expose
   4–8 tools, not the whole catalog.
 - **`docs/research/harness-landscape-2026-12.md`** — sourced notes on same-model
-  harness comparisons (OMH vs omp vs vanilla Hermes; Grok Code Fast 1 6.7% →
-  68.3%) and what Guardian should copy from them.
+  harness comparisons: the Harness Leaderboard (28,849 trials, OpenCode 51.9%
+  vs Pi 49.7% vs Claude Code 47.0%, with a 33-point best/worst spread on one
+  model), OMH vs omp vs vanilla Hermes, Grok Code Fast 1 6.7% → 68.3%, the
+  Pi/OpenCode video run, and the ~32.8k vs ~6.9k first-turn token overhead.
 - **Deterministic tool-output pruning** (`src/core/tool-output-pruner.ts`), now a
   pipeline stage: the newest ~15k tokens of tool results stay verbatim, older
   ones collapse to `[Old tool result content cleared]` so the model can still
