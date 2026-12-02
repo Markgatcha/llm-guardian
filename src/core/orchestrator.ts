@@ -9,6 +9,10 @@ import {
 	completeStream,
 	selectModel,
 } from "../providers/openrouter-adapter.ts";
+import {
+	planConversation,
+	recordConversation,
+} from "./conversation-cache.ts";
 import { preparePipeline } from "./pipeline.ts";
 import { getResponseCache, providerFromModel } from "./response-cache.ts";
 import type { GuardianRequest, GuardianResponse, RequestEvent } from "./types.ts";
@@ -71,13 +75,23 @@ export async function orchestrate(
 	const requestId = crypto.randomUUID();
 	const startTime = performance.now();
 
+	// Cache-aware: a continuing conversation re-sends the compiled prefix
+	// verbatim and only optimizes the appended tail.
+	const cachePlan = planConversation(request);
+	const plan = preparePipeline(request, cachePlan);
 	const {
 		messages: cachedMessages,
 		tools: workingTools,
 		optimization,
 		useTokenEfficientTools,
 		promptTokens: finalPromptTokens,
-	} = preparePipeline(request);
+	} = plan;
+	recordConversation(
+		cachePlan.key,
+		request.messages,
+		plan.messages,
+		plan.tools,
+	);
 
 	// ── Step 5: Model Selection & Budget Check ────────────────────────────────
 	const estimatedCost = calculateCost(
@@ -230,12 +244,20 @@ export async function* orchestrateStream(
 
 	// Same pipeline as the non-streaming path — literally the same function.
 	// A stage added there shows up here without another copy to maintain.
+	const cachePlan = planConversation(request);
+	const plan = preparePipeline(request, cachePlan);
 	const {
 		messages: cachedMessages,
 		tools: workingTools,
 		optimization,
 		promptTokens,
-	} = preparePipeline(request);
+	} = plan;
+	recordConversation(
+		cachePlan.key,
+		request.messages,
+		plan.messages,
+		plan.tools,
+	);
 
 	const selectedModel = selectModel(request.model, {
 		maxTokens: request.maxTokens,

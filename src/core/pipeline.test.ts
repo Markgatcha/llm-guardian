@@ -247,6 +247,24 @@ describe("preparePipeline", () => {
 		expect(out.optimization.totalTokensSaved).toBeGreaterThanOrEqual(0);
 	});
 
+	it("re-sends a preserved prefix verbatim and only compiles the tail", () => {
+		const prefix = [
+			{ role: "system" as const, content: "stable system prompt" },
+			{ role: "user" as const, content: "first question about deploys" },
+		];
+		const tail = [{ role: "user" as const, content: "thanks" }];
+		const locked = [tool("read_file"), tool("run_tests")];
+		const out = preparePipeline(req({ messages: [...prefix, ...tail], tools: locked }), {
+			prefix,
+			tail,
+			lockedTools: locked,
+		});
+		expect(out.messages.slice(0, prefix.length)).toEqual(prefix);
+		expect(out.optimization.cacheReusedTokens).toBeGreaterThan(0);
+		// Locked tools are sent unchanged: gating would invalidate the cache too.
+		expect(out.tools).toEqual(locked);
+	});
+
 	it("keeps the same stages for a request with no opt-ins", () => {
 		const out = preparePipeline(
 			req({ messages: [{ role: "user", content: "hello there, build the app" }] }),

@@ -13,6 +13,10 @@
 // skipped tool fusion, sharding, memory-pack injection and PII sanitization.
 
 import { scanPII } from "../gateway/privacy-shield.ts";
+import {
+	buildFactDigest,
+	FACT_DIGEST_HEADING,
+} from "./fact-digest.ts";
 import { estimateTokens, foldMessages } from "./folding-engine.ts";
 import { shouldUseTokenEfficientTools, structureForCaching } from "./prompt-cache.ts";
 import { decideRetain } from "./retain-filter.ts";
@@ -94,9 +98,32 @@ const SIGNAL_ENTITY =
  *
  * @throws when the privacy shield blocks the request.
  */
-export function preparePipeline(request: GuardianRequest): PipelineResult {
+export interface PipelineExecutionPlan {
+	/** Exact prefix to re-send unchanged (from conversation-cache). */
+	prefix?: ChatMessage[];
+	/** Messages still to optimize, or null/undefined to compile everything. */
+	tail?: ChatMessage[] | null;
+	/** Tool set reused unchanged for cache stability. */
+	lockedTools?: ToolDefinition[] | undefined;
+}
+
+export function preparePipeline(
+	request: GuardianRequest,
+	execution: PipelineExecutionPlan = {},
+): PipelineResult {
 	const optimization = emptyOptimizationMetrics();
-	let workingMessages = [...request.messages];
+	const preservedPrefix = execution.prefix ?? [];
+	let workingMessages =
+		execution.tail === undefined || execution.tail === null
+			? [...request.messages]
+			: [...execution.tail];
+
+	// Facts are harvested before any lossy stage runs. Tool results are excluded:
+	// the pruner leaves a marker so they can be re-requested, and their bulk
+	// would otherwise flood the digest.
+	const factSources = workingMessages
+		.filter((m) => m.role !== "tool")
+		.map((m) => m.content);
 
 	// ── 1. Privacy shield: scan, then redact PII in place ────────────────────
 	for (let i = 0; i < workingMessages.length; i++) {
@@ -184,11 +211,13 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 	}
 
 	// ── 4. Tool gating: send only the schemas this query needs ───────────────
-	let workingTools = request.tools;
-	{
+	// A warm conversation reuses the exact tool block from last turn: changing
+	// it would invalidate the cached prefix just as surely as rewriting messages.
+	let workingTools = execution.lockedTools ?? request.tools;
+	if (execution.lockedTools === undefined) {
 		const lastUser =
 			workingMessages.filter((m) => m.role === "user").pop()?.content || "";
-		const gated = gateTools(request.tools, lastUser, {
+		const gated = gateTools(workingTools, lastUser, {
 			maxTools: maxToolCount(),
 		});
 		if (gated.removed > 0) {
@@ -202,7 +231,7 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 	// Descriptions are documentation, not contract: names, types, enums and
 	// required lists are preserved. Reported separately from message savings
 	// because these tokens live in the tool block, not the transcript.
-	{
+	if (execution.lockedTools === undefined) {
 		const compacted = compactToolSchemas(workingTools);
 		if (compacted.applied) {
 			workingTools = compacted.tools;
@@ -273,9 +302,55 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 			sharded.shardingResult.shardedTokens;
 	}
 
+	// ── 7b. Fact digest: put back what the lossy stages dropped ──────────────
+	// The retain filter, folding and sharding all remove prose. Before the
+	// request is sent, compare the surviving text against the original and
+	// re-inject any concrete signal (path, version, metric, identifier, name)
+	// that no longer appears. One bounded system message, not the full turns.
+	{
+		const lossy =
+			optimization.retainFilterApplied ||
+			optimization.foldingApplied ||
+			optimization.shardingApplied ||
+			optimization.toolPruningApplied;
+		if (lossy) {
+			const keptText = workingMessages.map((m) => m.content).join("\n");
+			// Size the digest against what the pipeline actually reclaimed: a
+			// quarter of the gross saving, bounded. Without this the digest can
+			// cost more than a small conversation saved.
+			const digestBudget = Math.max(
+				16,
+				Math.min(120, Math.floor(optimization.totalTokensSaved / 4)),
+			);
+			const digest = buildFactDigest(factSources, keptText, {
+				maxTokens: digestBudget,
+			});
+			if (digest.text.length > 0) {
+				const message: ChatMessage = {
+					role: "system",
+					content: `${FACT_DIGEST_HEADING}\n${digest.text}`,
+				};
+				const lastSystem = workingMessages.findLastIndex(
+					(m) => m.role === "system",
+				);
+				if (lastSystem >= 0) workingMessages.splice(lastSystem + 1, 0, message);
+				else workingMessages.unshift(message);
+
+				optimization.factDigestApplied = true;
+				optimization.factDigestTerms = digest.terms.length;
+				optimization.factDigestTokens = digest.tokens;
+				// The digest costs tokens; report net savings rather than gross.
+				optimization.totalTokensSaved = Math.max(
+					0,
+					optimization.totalTokensSaved - digest.tokens,
+				);
+			}
+		}
+	}
+
 	// ── 8. Prompt caching: stable prefix + cache_control breakpoints ─────────
 	let messages = workingMessages;
-	{
+	if (preservedPrefix.length === 0) {
 		const structured = structureForCaching(workingMessages, {
 			enableCaching: request.enablePromptCaching,
 		});
@@ -284,6 +359,13 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 			optimization.promptCachingApplied = true;
 			optimization.promptCachingPrefixTokens = structured.prefixTokens;
 		}
+	} else {
+		// Reordering the prefix would invalidate the provider cache that the whole
+		// point of this branch is to keep. Re-send it byte-for-byte instead.
+		optimization.cacheReusedTokens = preservedPrefix.reduce(
+			(sum, m) => sum + estimateTokens(m.content),
+			0,
+		);
 	}
 	const useTokenEfficientTools =
 		!!request.enablePromptCaching && shouldUseTokenEfficientTools(workingTools);
@@ -297,7 +379,7 @@ export function preparePipeline(request: GuardianRequest): PipelineResult {
 	);
 
 	return {
-		messages,
+		messages: [...preservedPrefix, ...messages],
 		tools: workingTools,
 		optimization,
 		useTokenEfficientTools,

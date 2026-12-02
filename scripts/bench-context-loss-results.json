@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-07-09T01:15:49.274Z",
+  "generatedAt": "2026-12-02T04:43:19.340Z",
   "minFactRetention": 0.9,
   "meanFactRetention": 1,
-  "meanCompressionRatio": 1.155,
+  "meanCompressionRatio": 1.146,
   "perConversation": [
     {
       "name": "deploy-pipeline",
-      "originalTokens": 127,
-      "finalTokens": 96,
-      "compressionRatio": 1.323,
+      "originalTokens": 145,
+      "finalTokens": 127,
+      "compressionRatio": 1.142,
       "factsKept": 8,
       "factsTotal": 8,
       "factsDropped": [],
@@ -16,9 +16,9 @@
     },
     {
       "name": "monorepo-stack",
-      "originalTokens": 104,
-      "finalTokens": 91,
-      "compressionRatio": 1.143,
+      "originalTokens": 114,
+      "finalTokens": 88,
+      "compressionRatio": 1.295,
       "factsKept": 8,
       "factsTotal": 8,
       "factsDropped": [],
@@ -26,8 +26,8 @@
     },
     {
       "name": "api-incident",
-      "originalTokens": 65,
-      "finalTokens": 65,
+      "originalTokens": 76,
+      "finalTokens": 76,
       "compressionRatio": 1,
       "factsKept": 8,
       "factsTotal": 8,

@@ -19,11 +19,8 @@
  * Writes scripts/bench-context-loss-results.json.
  */
 import { writeFileSync } from "node:fs";
-import { estimateTokens, foldMessages } from "../src/core/folding-engine.ts";
-import { decideRetain, extractEntities } from "../src/core/retain-filter.ts";
-import { gateTools } from "../src/core/tool-gater.ts";
-import { shardMessages } from "../src/core/vcm-sharder.ts";
-import { structureForCaching } from "../src/core/prompt-cache.ts";
+import { estimateTokens } from "../src/core/folding-engine.ts";
+import { preparePipeline } from "../src/core/pipeline.ts";
 import type { ChatMessage, ToolDefinition } from "../src/core/types.ts";
 
 const MIN_FACT_RETENTION = 0.9; // must keep >=90% of critical facts
@@ -152,62 +149,24 @@ interface PipelineOpts {
 }
 
 function runPipeline(messages: ChatMessage[], query: string, opts: PipelineOpts) {
-  let msgs = [...messages];
-  const originalTokens = msgs.reduce(
+  const originalTokens = messages.reduce(
     (s, m) => s + estimateTokens(m.content),
     0,
   );
 
-  // Retain pre-filter (mirrors orchestrator Step 1b). Accumulate the
-  // entities of kept turns so the classifier can rescue sole carriers.
-  const seen = new Set<string>();
-  const retainedEntities: string[] = [];
-  const filtered: ChatMessage[] = [];
-  for (const m of msgs) {
-    if (m.role === "system") {
-      filtered.push(m);
-      continue;
-    }
-    const v = decideRetain({
-      content: m.content,
-      role: m.role,
-      seenEntities: [...seen],
-      retainedEntities,
-    });
-    if (v.retain) {
-      filtered.push(m);
-      const ents = extractEntities(m.content);
-      retainedEntities.push(...ents);
-      for (const e of ents) seen.add(e.toLowerCase());
-    }
-  }
-  msgs = filtered;
+  // The real pipeline, not a copy of it: retain -> gating -> folding ->
+  // sharding -> fact digest -> prompt-cache structure.
+  const plan = preparePipeline({
+    model: "anthropic/claude-sonnet-4-5",
+    messages,
+    tools: CATALOG,
+    enableFolding: opts.enableFolding,
+    enableSharding: opts.enableSharding,
+    enablePromptCaching: true,
+  });
 
-  // Tool gating (mirrors Step 2b) — pure pass-through; no effect on messages
-  gateTools(CATALOG, query, { maxTools: 8 });
-
-  // Folding (Step 3)
-  const postRetain = msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
-  if (opts.enableFolding && postRetain > 1000) {
-    const r = foldMessages(msgs, { maxTokens: 2000, preserveSystem: true });
-    msgs = r.messages;
-  }
-
-  // Sharding (Step 4)
-  const postFold = msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
-  if (opts.enableSharding && postFold > 2000) {
-    const userMsg =
-      msgs.filter((m) => m.role === "user").pop()?.content || "";
-    const budget = Math.min(3000, Math.floor(postFold * 0.9));
-    const r = shardMessages(msgs, userMsg, { maxTokens: budget });
-    msgs = r.messages;
-  }
-
-  // Prompt caching structure (Step 4b) — additive; does not change text
-  const structured = structureForCaching(msgs, { enableCaching: true });
-  const finalMessages = structured.messages as ChatMessage[];
-  const finalText = finalMessages.map((m) => m.content).join("\n\n");
-  const finalTokens = finalMessages.reduce(
+  const finalText = plan.messages.map((m) => m.content).join("\n\n");
+  const finalTokens = plan.messages.reduce(
     (s, m) => s + estimateTokens(m.content),
     0,
   );

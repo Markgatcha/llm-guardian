@@ -317,17 +317,38 @@ Implemented in this pass:
   is re-read every turn.
 - **First-turn payload in the benchmark**: `bench:orchestrator` now reports
   transcript + tool block before and after. Measured on the current corpus:
-  **payload 32,542 → 2,083 tokens on a 29k-token agent transcript (−93.6%)**, and
-  **−82.1% mean across the corpus**.
+  **payload 32,542 → 2,120 tokens on a 29k-token agent transcript (−93.5%)**, and
+  **−81.8% mean across the corpus**.
+- **Cache-aware rewriting** (`src/core/conversation-cache.ts`): a continuing
+  conversation re-sends the compiled prefix byte-for-byte and optimizes only the
+  appended tail; the tool block is locked for the same reason. A prefix that
+  outgrows the break-even budget is compacted deliberately
+  (`GUARDIAN_CACHE_HIT_RATIO`, default 0.1; `GUARDIAN_CACHE_MAX_PREFIX`).
+  Measured with `bench:cache-aware` over 12-turn agent conversations:
+
+  | Hit price | Rewritten tokens | Cost vs rewriting every turn |
+  | --- | --- | --- |
+  | 0.1x (Anthropic) | 62,735 → 34,287 | **−15%** |
+  | 0.287x (Zhipu) | 62,735 → 37,128 | **+7%** |
+
+  Honest conclusion: cache-aware rewriting pays when cache hits are cheap. On a
+  provider that charges ~0.29x per hit, recompressing a small transcript can be
+  cheaper than carrying a large cached prefix, and the break-even cap is what
+  decides.
+- **Fact-preserving compaction** (`src/core/fact-digest.ts` + sharder changes):
+  the pipeline harvests concrete signals (paths, versions, metrics, identifiers,
+  acronyms) before any lossy stage, then re-injects whatever no longer appears
+  as one bounded system message sized to a quarter of the reclaimed tokens.
+  `bench:context-loss` went from **91.7% → 100% fact retention** (pnpm and turbo
+  were previously lost with a pruned assistant turn) at 1.146x compression.
+  The sharder also treats sole carriers of a structured signal as **mandatory
+  shards** and exempts them from near-duplicate collapse.
 
 Still not done, in priority order:
 
-1. **Cache-aware rewriting.** Skip folding/sharding when the prefix was already
-   sent in this conversation; rewriting it costs more than it saves at 0.033x–
-   0.287x hit prices. This needs per-conversation prefix state in the gateway.
-2. **Turn-level telemetry.** Record turns and cost per turn, and flag repeated
+1. **Turn-level telemetry.** Record turns and cost per turn, and flag repeated
    identical tool calls — the 84% term is invisible to Guardian today.
-3. **Cost per solved task.** Any Guardian scorecard should weight cost, as the
+2. **Cost per solved task.** Any Guardian scorecard should weight cost, as the
    Harness Leaderboard does (30%), not report compression in isolation.
 
 ## 8. Caveats

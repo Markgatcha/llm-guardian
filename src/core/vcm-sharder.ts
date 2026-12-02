@@ -2,6 +2,7 @@
 // Uses local analysis to identify high-relevance context shards
 // Reduces context bloat by 60-90% while preserving semantic coherence
 
+import { extractStructuredSignals } from "./fact-digest.ts";
 import { estimateTokens } from "./token-counter.ts";
 import type {
 	ChatMessage,
@@ -229,6 +230,8 @@ interface ScoredMessage {
 	recencyScore: number;
 	entityDensity: number;
 	combinedScore: number;
+	/** Signals this message is the only carrier of in the whole context. */
+	uniqueSignals: number;
 }
 
 function scoreMessages(
@@ -236,6 +239,7 @@ function scoreMessages(
 	query: string,
 	skeleton: ContextSkeleton,
 	entitiesByIndex: Map<number, ExtractedEntity[]>,
+	uniqueByIndex: Map<number, number>,
 ): ScoredMessage[] {
 	const totalMessages = messages.length;
 	const queryEntities = extractEntitiesFromMessage(query);
@@ -283,10 +287,19 @@ function scoreMessages(
 			1,
 			termScore * 0.4 + entityDensity * 0.3 + skeletonBoost + roleBoost,
 		);
-		const combinedScore =
+		// Sole carriers of a concrete signal (a path, version, metric or name)
+		// get a bounded boost. Without it a low-relevance summary can be dropped
+		// even though no other message mentions what it says — the failure the
+		// context-loss benchmark caught.
+		const uniqueSignals = uniqueByIndex.get(index) ?? 0;
+		const uniqueBoost = Math.min(0.2, uniqueSignals * 0.05);
+		const combinedScore = Math.min(
+			1,
 			relevanceScore * 0.6 +
-			recencyScore * 0.3 +
-			(message.role === "system" ? 0.1 : 0);
+				recencyScore * 0.3 +
+				(message.role === "system" ? 0.1 : 0) +
+				uniqueBoost,
+		);
 
 		return {
 			index,
@@ -295,6 +308,7 @@ function scoreMessages(
 			recencyScore,
 			entityDensity,
 			combinedScore,
+			uniqueSignals,
 		};
 	});
 }
@@ -336,17 +350,24 @@ function assembleShards(
 		}
 	}
 
-	// Include highest-scoring non-system messages.
-	// Semantic dedup: skip a candidate if it is >= 0.85 similar to a shard we
-	// already kept — collapses redundant context before it reaches the model.
+	// Sole carriers of a structured signal are mandatory: take them before any
+	// relevance ranking, so a low-scoring summary cannot take the only mention
+	// of a fact with it.
 	const nonSystem = sorted.filter((s) => s.message.role !== "system");
-	for (const msg of nonSystem) {
+	const ordered = [
+		...nonSystem.filter((s) => s.uniqueSignals > 0),
+		...nonSystem.filter((s) => s.uniqueSignals === 0),
+	];
+	for (const msg of ordered) {
 		const tokens = estimateTokens(msg.message.content);
 
-		// Semantic dedup check against already-kept shards.
-		const isDup = shards.some(
-			(s) => contentSimilarity(s.content, msg.message.content) >= 0.85,
-		);
+		// Semantic dedup check against already-kept shards. A sole carrier of a
+		// signal bypasses dedup: the near-duplicate does not contain the fact.
+		const isDup =
+			msg.uniqueSignals === 0 &&
+			shards.some(
+				(s) => contentSimilarity(s.content, msg.message.content) >= 0.85,
+			);
 		if (isDup) {
 			shardsDeduped++;
 			continue;
@@ -383,8 +404,39 @@ export function shardContext(
 	// Build context skeleton (also extracts per-message entities once)
 	const { skeleton, entitiesByIndex } = buildSkeleton(messages);
 
+	// Signal index: how many distinct concrete signals each message carries,
+	// and which of them no other message carries. One pass, then reused by
+	// scoring so sole carriers are not silently dropped.
+	const signalsByIndex = new Map<number, Set<string>>();
+	const documentFrequency = new Map<string, number>();
+	messages.forEach((message, index) => {
+		const signals = new Set(
+			extractStructuredSignals(message.content).map((signal) =>
+				signal.toLowerCase(),
+			),
+		);
+		signalsByIndex.set(index, signals);
+		for (const signal of signals) {
+			documentFrequency.set(signal, (documentFrequency.get(signal) ?? 0) + 1);
+		}
+	});
+	const uniqueByIndex = new Map<number, number>();
+	for (const [index, signals] of signalsByIndex) {
+		let unique = 0;
+		for (const signal of signals) {
+			if ((documentFrequency.get(signal) ?? 0) === 1) unique++;
+		}
+		uniqueByIndex.set(index, unique);
+	}
+
 	// Score all messages (reuses the entities extracted above — no re-extraction)
-	const scored = scoreMessages(messages, query, skeleton, entitiesByIndex);
+	const scored = scoreMessages(
+		messages,
+		query,
+		skeleton,
+		entitiesByIndex,
+		uniqueByIndex,
+	);
 
 	// Assemble shards within token budget (with semantic dedup + adaptive cutoff)
 	const { shards, shardsDeduped } = assembleShards(scored, maxTokens);

@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Cache-aware rewriting** (`src/core/conversation-cache.ts`): set
+  `conversationId` and a continuing conversation re-sends the compiled prefix
+  byte-for-byte while only the appended tail is optimized; the tool block is
+  locked too. The prefix is compacted once it outgrows the break-even budget
+  (`GUARDIAN_CACHE_HIT_RATIO`, default 0.1, and `GUARDIAN_CACHE_MAX_PREFIX`).
+  `bench:cache-aware` reports −15% cost at a 0.1x hit price, +7% at 0.287x —
+  the feature is a cost trade, not a free win.
+- **Fact-preserving compaction** (`src/core/fact-digest.ts`): concrete signals
+  (paths, versions, metrics, identifiers, acronyms) are harvested before the
+  lossy stages and any that no longer appear are re-injected as one bounded
+  system message, sized to a quarter of the reclaimed tokens. The VCM sharder
+  now treats sole carriers of a structured signal as **mandatory shards** and
+  exempts them from near-duplicate collapse. `bench:context-loss` retention:
+  **91.7% → 100%**, compression 1.146x.
 - **Tool-schema compaction** (`src/core/tool-schema-compactor.ts`): after gating,
   each tool description is cut to its first meaningful sentence (160 chars by
   default; a label like "Tool 0." is extended rather than kept as a stub) and

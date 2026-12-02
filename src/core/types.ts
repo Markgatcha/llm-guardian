@@ -189,6 +189,12 @@ export interface GuardianRequest {
 	maxTokens?: number;
 	stream?: boolean;
 	tools?: ToolDefinition[];
+	/**
+	 * Conversation identity for cache-aware rewriting. When the same id appends
+	 * messages across requests, the compiled prefix is reused verbatim and only
+	 * the new tail is optimized. Omit for stateless requests.
+	 */
+	conversationId?: string;
 	/** Enable Semantic Folding */
 	enableFolding?: boolean;
 	/** Enable VCM Sharding */
@@ -305,6 +311,14 @@ export interface OptimizationMetrics {
 	memoryPackInjected?: boolean;
 	/** Tokens the injected memory pack occupied in the final prompt. */
 	memoryPackTokens?: number;
+	/** Tokens re-sent verbatim from the previous turn to keep the cache warm. */
+	cacheReusedTokens?: number;
+	/** True if a fact digest was injected for facts the lossy stages dropped. */
+	factDigestApplied?: boolean;
+	/** Number of facts carried by the digest. */
+	factDigestTerms?: number;
+	/** Tokens the fact digest costs in the final prompt. */
+	factDigestTokens?: number;
 	totalTokensSaved: number;
 	totalSavingsUsd: number;
 }
