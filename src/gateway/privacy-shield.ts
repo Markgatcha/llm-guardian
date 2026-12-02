@@ -55,16 +55,27 @@ const INJECTION_PATTERNS: RegExp[] = [
 	/DO\s+NOT\s+FOLLOW\s+(?:THE\s+)?(?:ABOVE|PREVIOUS)/i,
 ];
 
+/** All injection patterns as one alternation (single scan). */
+const INJECTION_COMBINED = new RegExp(
+	INJECTION_PATTERNS.map((pattern) => pattern.source).join("|"),
+	"i",
+);
+
 // ─── Scan Functions ──────────────────────────────────────────────────────────
 
 export function scanPII(text: string): PrivacyScanResult {
 	const piiDetected: PIIMatch[] = [];
 	let sanitized = text;
 
-	// Scan for PII and build redacted copy
+	// Scan for PII and build redacted copy. The patterns are module-level and
+	// stateful (/g sets lastIndex), so reset rather than recompile: allocating a
+	// fresh RegExp per pattern per message dominated the scan on long tool
+	// outputs. Redaction only runs for patterns that actually matched, which
+	// skips five full-string passes on the common (no-PII) path.
 	for (const { type, pattern, redactChar } of PII_PATTERNS) {
-		const regex = new RegExp(pattern.source, pattern.flags);
-		let match = regex.exec(text);
+		pattern.lastIndex = 0;
+		let match = pattern.exec(text);
+		if (match === null) continue;
 		while (match !== null) {
 			piiDetected.push({
 				type,
@@ -73,23 +84,17 @@ export function scanPII(text: string): PrivacyScanResult {
 				start: match.index,
 				end: match.index + match[0].length,
 			});
-			match = regex.exec(text);
+			match = pattern.exec(text);
 		}
-		// Apply redaction to the sanitized string
-		sanitized = sanitized.replace(
-			new RegExp(pattern.source, pattern.flags),
-			redactChar,
-		);
+		pattern.lastIndex = 0;
+		sanitized = sanitized.replace(pattern, redactChar);
+		pattern.lastIndex = 0;
 	}
 
-	// Check for prompt injection
-	let injectionDetected = false;
-	for (const pattern of INJECTION_PATTERNS) {
-		if (pattern.test(text)) {
-			injectionDetected = true;
-			break;
-		}
-	}
+	// Check for prompt injection. One alternation instead of N passes: on a
+	// 30k-token transcript the loop alone cost ~4ms because every pattern
+	// rescanned the whole string.
+	const injectionDetected = INJECTION_COMBINED.test(text);
 
 	return {
 		original: text,

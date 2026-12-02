@@ -6,21 +6,19 @@
  * realistic multi-turn agent conversations, and reports:
  *   - end-to-end compression ratio (original tokens → final tokens)
  *   - per-stage token savings
- *   - pipeline latency (p50 / p95 / p99) — must stay sub-30ms to hold the
- *     headline claim
+ *   - pipeline latency (p50 / p95 / p99) - must stay under the 30ms budget
  *   - a CI gate: fails if mean compression ratio drops below the stated floor
  *     or p95 latency exceeds the budget.
  *
- * This is the proof harness behind the README's "80-95% prompt compression
- * with sub-30ms overhead" claim. Run with: `bun run scripts/bench-orchestrator.ts`
+ * This is the proof harness behind the README's compression and overhead
+ * numbers: it calls the same preparePipeline() the gateway runs, over a mixed
+ * corpus of short chats and a tool-heavy agent transcript. Run with:
+ * `bun run scripts/bench-orchestrator.ts`
  * Writes scripts/bench-orchestrator-results.json.
  */
 import { writeFileSync } from "node:fs";
-import { estimateTokens, foldMessages } from "../src/core/folding-engine.ts";
-import { decideRetain } from "../src/core/retain-filter.ts";
-import { gateTools } from "../src/core/tool-gater.ts";
-import { shardMessages } from "../src/core/vcm-sharder.ts";
-import { structureForCaching } from "../src/core/prompt-cache.ts";
+import { estimateTokens } from "../src/core/folding-engine.ts";
+import { preparePipeline } from "../src/core/pipeline.ts";
 import type { ChatMessage, ToolDefinition } from "../src/core/types.ts";
 
 const SAMPLES = 200;
@@ -85,7 +83,44 @@ const conversations: ChatMessage[][] = [
     turn("assistant", "Added. Tool gating scores each schema against the query and keeps the top 8 by relevance."),
     turn("user", GREETING + " " + SIGN_OFF),
   ],
+  agentConversation(),
 ];
+
+// A tool-heavy agent conversation: the shape Claude Code, Cursor and Codex
+// actually send. Old tool results dominate the transcript long after they are
+// useful, so this is where pruning, fusion, folding and sharding earn their
+// keep — a pure chat corpus cannot show that.
+function agentConversation(): ChatMessage[] {
+  const fileDump = (n: number) =>
+    `// src/config/module-${n}.ts\nexport const module${n} = {\n` +
+    Array.from(
+      { length: 120 },
+      (_, i) =>
+        `  key${i}: "value-${n}-${i}", // resolved at boot from process.env.CONFIG_${n}_${i}\n`,
+    ).join("") +
+    "};\n";
+  return [
+    turn("system", SYS),
+    turn("user", "Refactor the config loader. Read every module first, then consolidate them."),
+    ...Array.from({ length: 12 }, (_, i) => ({
+      role: "tool" as const,
+      name: "read_file",
+      content: fileDump(i),
+    })),
+    turn(
+      "assistant",
+      "Read all twelve modules. Each one hard-codes its own env lookups; consolidation should move them behind a single typed loader with a schema per module.",
+    ),
+    turn("user", "Good. Now make the timeout configurable and keep the old keys working."),
+    ...Array.from({ length: 6 }, (_, i) => ({
+      role: "tool" as const,
+      name: "apply_patch",
+      content: `Applied patch ${i} to src/config/module-${i}.ts (+42 −18). Tests for module-${i} pass.`,
+    })),
+    turn("assistant", "Timeout is now configurable via CONFIG_TIMEOUT_MS (default 120000). Legacy keys map through a shim."),
+    turn("user", SIGN_OFF),
+  ];
+}
 
 // A large tool catalog so tool gating + token-efficient-tools have something to do.
 function makeCatalog(n: number): ToolDefinition[] {
@@ -105,44 +140,21 @@ function makeCatalog(n: number): ToolDefinition[] {
 }
 const CATALOG = makeCatalog(40);
 
-// ---- Full pipeline (mirrors orchestrate()'s optimization order) ----
-function runPipeline(messages: ChatMessage[], query: string) {
-  let msgs = [...messages];
-  const originalTokens = msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
-
-  // Retain pre-filter
-  const seen = new Set<string>();
-  const filtered: ChatMessage[] = [];
-  for (const m of msgs) {
-    if (m.role === "system") { filtered.push(m); continue; }
-    const v = decideRetain({ content: m.content, seenEntities: [...seen] });
-    if (v.retain) filtered.push(m);
-  }
-  msgs = filtered;
-
-  // Tool gating
-  gateTools(CATALOG, query, { maxTools: 8 });
-
-  // Folding
-  const postRetain = msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
-  if (postRetain > 1000) {
-    const r = foldMessages(msgs, { maxTokens: 2000, preserveSystem: true });
-    msgs = r.messages;
-  }
-
-  // Sharding
-  const postFold = msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
-  if (postFold > 2000) {
-    const userMsg = msgs.filter((m) => m.role === "user").pop()?.content || "";
-    const budget = Math.min(3000, Math.floor(postFold * 0.9));
-    const r = shardMessages(msgs, userMsg, { maxTokens: budget });
-    msgs = r.messages;
-  }
-
-  // Prompt caching (structure only)
-  const structured = structureForCaching(msgs, { enableCaching: true });
-
-  const finalTokens = (structured.messages as ChatMessage[]).reduce(
+// ---- Full pipeline ----
+// Calls the same preparePipeline() the gateway runs. No local copy of the
+// stage list: if the pipeline gains or loses a stage, this bench measures it.
+function runPipeline(messages: ChatMessage[], _query: string) {
+  const originalTokens = messages.reduce((s, m) => s + estimateTokens(m.content), 0);
+  const plan = preparePipeline({
+    model: "anthropic/claude-sonnet-4-5",
+    messages,
+    tools: CATALOG,
+    enableFolding: true,
+    enableSharding: true,
+    enablePromptCaching: true,
+    enableToolFusion: true,
+  });
+  const finalTokens = plan.messages.reduce(
     (s, m) => s + estimateTokens(m.content),
     0,
   );
@@ -151,6 +163,7 @@ function runPipeline(messages: ChatMessage[], query: string) {
     originalTokens,
     finalTokens,
     ratio: originalTokens / Math.max(1, finalTokens),
+    saved: plan.optimization.totalTokensSaved,
   };
 }
 

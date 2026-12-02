@@ -30,7 +30,7 @@ Together they cover transport + tools (UMT), memory + persistence (MemOS), and L
 
 ## What It Does
 
-LLM-Guardian sits between your application and LLM providers, compressing prompts by 80-95% while preserving semantic quality. v1.7.0 adds the Interactive Chat TUI, response caching, dynamic fingerprint catalog, streaming optimization pipeline, and dependency updates.
+LLM-Guardian sits between your application and LLM providers, rewriting each request so fewer tokens reach the model while the facts survive. On tool-heavy agent transcripts it cuts the prompt by ~95% (29,281 → 1,430 tokens in `bun run bench:orchestrator`); short chat turns compress far less, around 20–30%, because there is little redundant context to reclaim. Overhead is measured, not asserted: p95 ~8 ms across the benchmark corpus, and ~21 ms p95 on a 29k-token transcript. Run the bench to reproduce the numbers on your own traffic.
 
 | Feature | Description |
 |---|---|

@@ -191,6 +191,7 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		flexDirection: "column",
 		width: mark.width,
 		marginTop: 2,
+		flexShrink: 0,
 	});
 	root.add(wordmark);
 	mark.rows.forEach((row, i) => {
@@ -204,6 +205,12 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		id: "transcript",
 		width: TRANSCRIPT_PERCENT,
 		flexGrow: 1,
+		// The transcript is the only flexible row: it takes the space left
+		// over and scrolls internally. Without the shrink+minHeight pair the
+		// column overflows once the first turn arrives and the chrome below
+		// it (status, hints, footer) gets pushed off the bottom.
+		flexShrink: 1,
+		minHeight: 0,
 		flexDirection: "column",
 		marginTop: 2,
 		visible: false,
@@ -220,6 +227,7 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		backgroundColor: palette.surface,
 		border: false,
 		marginTop: 2,
+		flexShrink: 0,
 	});
 	root.add(slab);
 
@@ -268,6 +276,10 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		content: "",
 		fg: palette.textFaint,
 		bg: palette.surface,
+		// Status carries error text too. Truncate instead of wrapping: a
+		// second line would collide with the hints row underneath.
+		wrapMode: "none",
+		truncate: true,
 	});
 	slabBody.add(status);
 
@@ -278,6 +290,7 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		flexDirection: "row",
 		justifyContent: "flex-end",
 		marginTop: 1,
+		flexShrink: 0,
 	});
 	root.add(hints);
 	hints.add(
@@ -285,6 +298,8 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 			id: "hints-text",
 			content: "enter send   /models   /model   /clear   ctrl+c quit",
 			fg: palette.textMuted,
+			wrapMode: "none",
+			truncate: true,
 		}),
 	);
 
@@ -293,6 +308,7 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		content: `\u25cf ${session.provider}`,
 		fg: palette.amber,
 		marginTop: 2,
+		flexShrink: 0,
 	});
 	root.add(tip);
 
@@ -304,6 +320,7 @@ export function mountTui(renderer: CliRenderer, opts: TuiOptions): TuiHandles {
 		justifyContent: "space-between",
 		paddingLeft: 2,
 		paddingRight: 2,
+		flexShrink: 0,
 	});
 	root.add(footer);
 	footer.add(

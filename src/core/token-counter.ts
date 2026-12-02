@@ -32,16 +32,47 @@ export type TokenCounter = (text: string) => number;
  */
 function estimateTokensBpe(text: string): number {
 	if (!text || text.length === 0) return 0;
-	const tokens = text
-		.replace(/([.,;:!?"'(){}[\]])/g, " $1 ")
-		.trim()
-		.split(/\s+/)
-		.filter(Boolean);
+
+	// Single pass, no allocations. The previous implementation did
+	// `.replace(...).trim().split(/\s+/).filter(Boolean)` on every call, which
+	// allocates three arrays; on a 120 KB tool-heavy transcript that alone cost
+	// ~5 ms, and the pipeline calls it several times per request. The token
+	// rules are unchanged: punctuation is its own token, a run of non-space
+	// characters is a token, and a token longer than 8 chars costs ceil(n/4).
 	let count = 0;
-	for (const tok of tokens) {
-		if (tok.length <= 8) count += 1;
-		else count += Math.ceil(tok.length / 4);
+	let wordLength = 0;
+	const flush = () => {
+		if (wordLength === 0) return;
+		count += wordLength <= 8 ? 1 : Math.ceil(wordLength / 4);
+		wordLength = 0;
+	};
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		// Whitespace, matching JS \s: ASCII + the common Unicode spaces.
+		if (
+			code === 9 || code === 10 || code === 11 || code === 12 || code === 13 ||
+			code === 32 || code === 0xa0 || code === 0x1680 ||
+			(code >= 0x2000 && code <= 0x200a) ||
+			code === 0x2028 || code === 0x2029 || code === 0x202f ||
+			code === 0x205f || code === 0x3000
+		) {
+			flush();
+			continue;
+		}
+		// , . ; : ! ? " ' ( ) { } [ ] — each becomes its own token.
+		if (
+			code === 44 || code === 46 || code === 59 || code === 58 ||
+			code === 33 || code === 63 || code === 34 || code === 39 ||
+			code === 40 || code === 41 || code === 123 || code === 125 ||
+			code === 91 || code === 93
+		) {
+			flush();
+			count += 1;
+			continue;
+		}
+		wordLength += 1;
 	}
+	flush();
 	// Floor on the raw character count so large structured text (e.g. the
 	// repeated `big()` inputs used in caching/prefix tests) reliably crosses
 	// provider token floors (Anthropic/OpenAI require >= 1024 tokens to cache).

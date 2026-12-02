@@ -1,0 +1,279 @@
+// Request pipeline — the single definition of what Guardian does to a request
+// before it reaches a provider.
+//
+// Both HTTP paths (orchestrate / orchestrateStream) call preparePipeline(). The
+// interactive TUI does not: chat-session keeps a frozen, already-optimized
+// prefix on purpose, because rewriting history would invalidate the provider
+// prompt cache it is built around. That divergence is documented in
+// chat-session.ts; this module is for the stateless gateway paths, which must
+// behave identically to each other.
+//
+// Keeping the stages here means a new optimization is added once. Before this
+// module existed, orchestrateStream() was a hand-copied subset and quietly
+// skipped tool fusion, sharding, memory-pack injection and PII sanitization.
+
+import { scanPII } from "../gateway/privacy-shield.ts";
+import { estimateTokens, foldMessages } from "./folding-engine.ts";
+import { shouldUseTokenEfficientTools, structureForCaching } from "./prompt-cache.ts";
+import { decideRetain } from "./retain-filter.ts";
+import { fuseToolMessages } from "./tool-fuser.ts";
+import { gateTools } from "./tool-gater.ts";
+import { pruneToolOutputs } from "./tool-output-pruner.ts";
+import type {
+	ChatMessage,
+	GuardianRequest,
+	OptimizationMetrics,
+	ToolDefinition,
+} from "./types.ts";
+import { shardMessages } from "./vcm-sharder.ts";
+
+/** Thresholds the pipeline gates expensive stages on. */
+export const PIPELINE_LIMITS = {
+	/** Folding only pays for itself above this many prompt tokens. */
+	foldingMinTokens: 1000,
+	/** Target ceiling handed to the folding engine. */
+	foldingMaxTokens: 2000,
+	/** Sharding only runs above this post-fold token count. */
+	shardingMinTokens: 2000,
+	/** Hard ceiling on the shard budget. */
+	shardingMaxTokens: 3000,
+	/** Fraction of the live context sharding may keep. */
+	shardingRetainRatio: 0.9,
+	/** Tool schemas kept by gating when a catalog is large. */
+	maxTools: 8,
+} as const;
+
+export interface PipelineResult {
+	/** Messages after every stage, ready to send (cache breakpoints stamped). */
+	messages: ChatMessage[];
+	/** Tools after gating. */
+	tools: ToolDefinition[] | undefined;
+	/** What ran, for analytics and cache keys. */
+	optimization: OptimizationMetrics;
+	/** True when the token-efficient-tools beta header should be attached. */
+	useTokenEfficientTools: boolean;
+	/** Token count of the optimized prompt before cache structuring. */
+	promptTokens: number;
+}
+
+/** A fresh, all-false metrics record. */
+export function emptyOptimizationMetrics(): OptimizationMetrics {
+	return {
+		foldingApplied: false,
+		shardingApplied: false,
+		toolFusionApplied: false,
+		totalTokensSaved: 0,
+		totalSavingsUsd: 0,
+	};
+}
+
+/** Entity matcher used for retain-filter novelty scoring. */
+const SIGNAL_ENTITY =
+	/`[^`]+`|(?:[\w./-]+\.(?:ts|tsx|js|jsx|py|go|rs|md|json|yaml|yml|toml))|https?:\/\/[^\s,)]+|(?:GET|POST|PUT|DELETE|PATCH)\s+[\w/:-]+|(?:gpt-4(?:\.\d)?|gpt-5(?:\.\d)?|claude-(?:3\.\d|4\.\d)|gemini-(?:\d\.\d)|o[13]|llama|mistral|deepseek)|[\d.]+(?:%|ms|s|tok|tokens|usd|\$)/gi;
+
+/**
+ * Run every configured stage over a request.
+ *
+ * Pure and synchronous: no provider calls, no analytics, no cache reads. The
+ * caller decides how to transport the result (one response or a stream) and
+ * owns budget, routing and accounting.
+ *
+ * @throws when the privacy shield blocks the request.
+ */
+export function preparePipeline(request: GuardianRequest): PipelineResult {
+	const optimization = emptyOptimizationMetrics();
+	let workingMessages = [...request.messages];
+
+	// ── 1. Privacy shield: scan, then redact PII in place ────────────────────
+	for (let i = 0; i < workingMessages.length; i++) {
+		const scan = scanPII(workingMessages[i].content);
+		if (scan.blocked) {
+			throw new Error(
+				`Request blocked: prompt injection detected in message ${i}`,
+			);
+		}
+		if (scan.piiDetected.length > 0) {
+			// scanPII already built the redacted copy; reuse it instead of
+			// running the whole redaction pass a second time.
+			workingMessages[i] = {
+				...workingMessages[i],
+				content: scan.sanitized,
+			};
+		}
+	}
+
+	// ── 2. Retain pre-filter: drop low-signal turns before anything costly ───
+	{
+		const filtered: ChatMessage[] = [];
+		let dropped = 0;
+		let tokensSaved = 0;
+		const seenEntities = new Set<string>();
+		for (const msg of workingMessages) {
+			// System messages carry instructions and tool results are evidence:
+			// neither is dropped here. Tool output is reclaimed by the
+			// deterministic pruner below, which keeps the newest results and
+			// leaves a marker for the rest, so the model can still tell a tool
+			// ran and re-request it. Dropping the turn outright would lose
+			// that pointer.
+			if (msg.role === "system" || msg.role === "tool") {
+				filtered.push(msg);
+				continue;
+			}
+			const verdict = decideRetain({
+				content: msg.content,
+				role: msg.role,
+				seenEntities: [...seenEntities],
+			});
+			if (verdict.retain) {
+				filtered.push(msg);
+				for (const match of msg.content.match(SIGNAL_ENTITY) ?? []) {
+					seenEntities.add(match.toLowerCase());
+				}
+			} else {
+				dropped++;
+				tokensSaved += estimateTokens(msg.content);
+			}
+		}
+		if (dropped > 0) {
+			workingMessages = filtered;
+			optimization.retainFilterApplied = true;
+			optimization.retainFilterDropped = dropped;
+			optimization.retainFilterTokensSaved = tokensSaved;
+			optimization.totalTokensSaved += tokensSaved;
+		}
+	}
+
+	// ── 3. Tool fusion: collapse multi-turn MCP/tool output ──────────────────
+	if (request.enableToolFusion) {
+		const fused = fuseToolMessages(workingMessages);
+		workingMessages = fused.messages;
+		if (fused.tokensSaved > 0) {
+			optimization.toolFusionApplied = true;
+			optimization.toolFusionTokensSaved = fused.tokensSaved;
+			optimization.totalTokensSaved += fused.tokensSaved;
+		}
+	}
+
+	// ── 3b. Tool-output pruning: reclaim stale tool results ──────────────────
+	// Deterministic and lossless by construction: the newest tool outputs stay
+	// verbatim, older ones collapse to a marker the model can re-request. Runs
+	// before the lossy folding/sharding stages so it can reclaim the most.
+	if (request.enableToolPruning !== false) {
+		const pruned = pruneToolOutputs(workingMessages);
+		if (pruned.applied) {
+			workingMessages = pruned.messages;
+			optimization.toolPruningApplied = true;
+			optimization.toolPruningCount = pruned.pruned;
+			optimization.toolPruningTokensSaved = pruned.tokensSaved;
+			optimization.totalTokensSaved += pruned.tokensSaved;
+		}
+	}
+
+	// ── 4. Tool gating: send only the schemas this query needs ───────────────
+	let workingTools = request.tools;
+	{
+		const lastUser =
+			workingMessages.filter((m) => m.role === "user").pop()?.content || "";
+		const gated = gateTools(request.tools, lastUser, {
+			maxTools: PIPELINE_LIMITS.maxTools,
+		});
+		if (gated.removed > 0) {
+			workingTools = gated.tools;
+			optimization.toolGatingApplied = true;
+			optimization.toolGatingRemoved = gated.removed;
+		}
+	}
+
+	// ── 5. Semantic folding: verbose prose to entity-dense headlinese ────────
+	const originalPromptTokens = workingMessages.reduce(
+		(sum, m) => sum + estimateTokens(m.content),
+		0,
+	);
+	// Both folding and sharding anchor on the latest user turn.
+	const userMessage =
+		workingMessages.filter((m) => m.role === "user").pop()?.content || "";
+
+	if (
+		request.enableFolding &&
+		originalPromptTokens > PIPELINE_LIMITS.foldingMinTokens
+	) {
+		const folded = foldMessages(workingMessages, {
+			maxTokens: PIPELINE_LIMITS.foldingMaxTokens,
+			preserveSystem: true,
+		});
+		workingMessages = folded.messages;
+		optimization.foldingApplied = true;
+		optimization.foldingCompressionRatio = folded.metadata.compressionRatio;
+		optimization.foldingTimeMs = folded.foldingTimeMs;
+		optimization.totalTokensSaved +=
+			folded.metadata.originalTokens - folded.metadata.foldedTokens;
+	}
+
+	// ── 6. Memory-pack injection (AI Trio / MemOS) ───────────────────────────
+	// Injected ahead of history so the sharder treats it as a top anchor.
+	if (request.memoryPack && request.memoryPack.trim().length > 0) {
+		const packContent = request.memoryPack.trim();
+		workingMessages.unshift({
+			role: "system",
+			content: `## Memory Context (from MemOS)\n${packContent}`,
+		});
+		optimization.memoryPackInjected = true;
+		optimization.memoryPackTokens = estimateTokens(packContent);
+	}
+
+	// ── 7. VCM sharding: gate on post-fold size, never re-expand ─────────────
+	const postFoldTokens = workingMessages.reduce(
+		(sum, m) => sum + estimateTokens(m.content),
+		0,
+	);
+	if (
+		request.enableSharding &&
+		postFoldTokens > PIPELINE_LIMITS.shardingMinTokens
+	) {
+		const shardBudget = Math.min(
+			PIPELINE_LIMITS.shardingMaxTokens,
+			Math.floor(postFoldTokens * PIPELINE_LIMITS.shardingRetainRatio),
+		);
+		const sharded = shardMessages(workingMessages, userMessage, {
+			maxTokens: shardBudget,
+		});
+		workingMessages = sharded.messages;
+		optimization.shardingApplied = true;
+		optimization.shardingCompressionRatio =
+			sharded.shardingResult.compressionRatio;
+		optimization.totalTokensSaved +=
+			sharded.shardingResult.originalTokens -
+			sharded.shardingResult.shardedTokens;
+	}
+
+	// ── 8. Prompt caching: stable prefix + cache_control breakpoints ─────────
+	let messages = workingMessages;
+	{
+		const structured = structureForCaching(workingMessages, {
+			enableCaching: request.enablePromptCaching,
+		});
+		if (structured.cachingStructured) {
+			messages = structured.messages;
+			optimization.promptCachingApplied = true;
+			optimization.promptCachingPrefixTokens = structured.prefixTokens;
+		}
+	}
+	const useTokenEfficientTools =
+		!!request.enablePromptCaching && shouldUseTokenEfficientTools(workingTools);
+	if (useTokenEfficientTools) {
+		optimization.tokenEfficientToolsUsed = true;
+	}
+
+	const promptTokens = workingMessages.reduce(
+		(sum, m) => sum + estimateTokens(m.content),
+		0,
+	);
+
+	return {
+		messages,
+		tools: workingTools,
+		optimization,
+		useTokenEfficientTools,
+		promptTokens,
+	};
+}

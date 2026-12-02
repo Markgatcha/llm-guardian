@@ -3,29 +3,15 @@
 // Privacy Shield, Budget Management, and Model Routing
 
 import { checkBudget, recordSpend } from "../gateway/budget-manager.ts";
-import { sanitizeText, scanPII } from "../gateway/privacy-shield.ts";
 import { getModelFingerprint } from "../providers/fingerprints.ts";
 import {
 	complete,
 	completeStream,
 	selectModel,
 } from "../providers/openrouter-adapter.ts";
-import { estimateTokens, foldMessages } from "./folding-engine.ts";
-import { fuseToolMessages } from "./tool-fuser.ts";
-import { gateTools } from "./tool-gater.ts";
-import {
-	structureForCaching,
-	shouldUseTokenEfficientTools,
-} from "./prompt-cache.ts";
+import { preparePipeline } from "./pipeline.ts";
 import { getResponseCache, providerFromModel } from "./response-cache.ts";
-import type {
-	GuardianRequest,
-	GuardianResponse,
-	OptimizationMetrics,
-	RequestEvent,
-} from "./types.ts";
-import { shardMessages } from "./vcm-sharder.ts";
-import { decideRetain } from "./retain-filter.ts";
+import type { GuardianRequest, GuardianResponse, RequestEvent } from "./types.ts";
 
 // ─── In-Memory Analytics Store ───────────────────────────────────────────────
 
@@ -85,199 +71,15 @@ export async function orchestrate(
 	const requestId = crypto.randomUUID();
 	const startTime = performance.now();
 
-	const optimization: OptimizationMetrics = {
-		foldingApplied: false,
-		shardingApplied: false,
-		toolFusionApplied: false,
-		totalTokensSaved: 0,
-		totalSavingsUsd: 0,
-	};
-
-	let workingMessages = [...request.messages];
-
-	// ── Step 1: Privacy Shield ────────────────────────────────────────────────
-	for (let i = 0; i < workingMessages.length; i++) {
-		const scan = scanPII(workingMessages[i].content);
-		if (scan.blocked) {
-			throw new Error(
-				`Request blocked: prompt injection detected in message ${i}`,
-			);
-		}
-		if (scan.piiDetected.length > 0) {
-			workingMessages[i] = {
-				...workingMessages[i],
-				content: sanitizeText(workingMessages[i].content),
-			};
-		}
-	}
-
-	// ── Step 1b: Retain Pre-Filter ────────────────────────────────────────────
-	// Drop low-signal turns (greetings, acknowledgements, restatements) BEFORE
-	// any folding/sharding runs. This is the cheapest optimization in the
-	// pipeline (sub-1ms local classifier, zero LLM calls) and prevents the
-	// expensive stages from wasting tokens + compute on fixed overhead. ~73%
-	// of agent turns are fixed overhead, so this fires often.
-	{
-		const filtered: typeof workingMessages = [];
-		let dropped = 0;
-		let tokensSaved = 0;
-		// Track entities seen so far so the classifier can score novelty
-		// (down-weights turns that only repeat known entities).
-		const seenEntities = new Set<string>();
-		for (const msg of workingMessages) {
-			// Never drop system messages — they carry essential instructions.
-			if (msg.role === "system") {
-				filtered.push(msg);
-				continue;
-			}
-			const verdict = decideRetain({ content: msg.content, role: msg.role, seenEntities: [...seenEntities] });
-			if (verdict.retain) {
-				filtered.push(msg);
-				// Accumulate signal entities from kept turns for novelty scoring.
-				for (const m of msg.content.match(/`[^`]+`|(?:[\w./-]+\.(?:ts|tsx|js|jsx|py|go|rs|md|json|yaml|yml|toml))|https?:\/\/[^\\s,)]+|(?:GET|POST|PUT|DELETE|PATCH)\s+[\w/:-]+|(?:gpt-4(?:\.\d)?|gpt-5(?:\.\d)?|claude-(?:3\.\d|4\.\d)|gemini-(?:\d\.\d)|o[13]|llama|mistral|deepseek)|[\d.]+(?:%|ms|s|tok|tokens|usd|\$)/gi) ?? []) {
-					seenEntities.add(m.toLowerCase());
-				}
-			} else {
-				dropped++;
-				tokensSaved += estimateTokens(msg.content);
-			}
-		}
-		if (dropped > 0) {
-			workingMessages = filtered;
-			optimization.retainFilterApplied = true;
-			optimization.retainFilterDropped = dropped;
-			optimization.retainFilterTokensSaved = tokensSaved;
-			optimization.totalTokensSaved += tokensSaved;
-		}
-	}
-
-	// ── Step 2: Tool Fusion ───────────────────────────────────────────────────
-	if (request.enableToolFusion) {
-		const toolResult = fuseToolMessages(workingMessages);
-		workingMessages = toolResult.messages;
-		if (toolResult.tokensSaved > 0) {
-			optimization.toolFusionApplied = true;
-			optimization.toolFusionTokensSaved = toolResult.tokensSaved;
-			optimization.totalTokensSaved += toolResult.tokensSaved;
-		}
-	}
-
-	// ── Step 2b: Tool Gating (lazy tool-schema loading) ──────────────────────
-	// Filter the tool catalog down to the query-relevant subset BEFORE the
-	// schemas are sent to the provider. Zero-LLM-call, sub-millisecond. This is
-	// a form of prompt reduction, so it runs early — gated schemas mean fewer
-	// tokens folded/sharded and fewer output tokens the model reasons over.
-	let workingTools = request.tools;
-	{
-		const lastUserMsg =
-			workingMessages.filter((m) => m.role === "user").pop()?.content || "";
-		const gated = gateTools(request.tools, lastUserMsg, { maxTools: 8 });
-		if (gated.removed > 0) {
-			workingTools = gated.tools;
-			optimization.toolGatingApplied = true;
-			optimization.toolGatingRemoved = gated.removed;
-		}
-	}
-
-	// ── Step 3: Semantic Folding ──────────────────────────────────────────────
-	// Compute token count once and reuse for both folding and sharding gates.
-	const originalPromptTokens = workingMessages.reduce(
-		(sum, m) => sum + estimateTokens(m.content),
-		0,
-	);
-
-	// Extract the user message once — both folding and sharding need it.
-	const userMessage =
-		workingMessages.filter((m) => m.role === "user").pop()?.content || "";
-
-	if (request.enableFolding && originalPromptTokens > 1000) {
-		const foldResult = foldMessages(workingMessages, {
-			maxTokens: 2000,
-			preserveSystem: true,
-		});
-		workingMessages = foldResult.messages;
-		optimization.foldingApplied = true;
-		optimization.foldingCompressionRatio = foldResult.metadata.compressionRatio;
-		optimization.foldingTimeMs = foldResult.foldingTimeMs;
-		optimization.totalTokensSaved +=
-			foldResult.metadata.originalTokens - foldResult.metadata.foldedTokens;
-	}
-
-	// ── Step 3b: Memory Pack Injection (AI Trio / MemOS) ────────────────────
-	// If a pre-built memory pack (e.g. a MemOS TOON context pack) was supplied,
-	// inject it as a high-relevance context shard BEFORE sharding so the sharder
-	// preserves it as a top anchor (like a system message). This lets Guardian
-	// ground the model in token-budgeted memory from the memos sibling repo
-	// instead of re-deriving everything from chat history. The pack is already
-	// compressed (60-90% via TOON), so it adds little token overhead.
-	if (request.memoryPack && request.memoryPack.trim().length > 0) {
-		const packContent = request.memoryPack.trim();
-		workingMessages.unshift({
-			role: "system",
-			content: `## Memory Context (from MemOS)\n${packContent}`,
-		});
-		const packTokens = estimateTokens(packContent);
-		optimization.memoryPackInjected = true;
-		optimization.memoryPackTokens = packTokens;
-	}
-
-	// ── Step 4: VCM Sharding ─────────────────────────────────────────────────
-	// Gate on the POST-FOLD token count (not the original pre-fold count) so a
-	// context that folding already shrank below the threshold isn't re-sharded
-	// with a larger budget — that previously let sharding re-expand a folded
-	// context back toward its original size. Size the shard budget to the
-	// actual remaining context so sharding still *compresses* rather than
-	// preserving everything.
-	const postFoldTokens = workingMessages.reduce(
-		(sum, m) => sum + estimateTokens(m.content),
-		0,
-	);
-	if (request.enableSharding && postFoldTokens > 2000) {
-		// Reuse the userMessage extracted before folding — the user's
-		// latest query is the anchor for relevance scoring.
-		const shardBudget = Math.min(3000, Math.floor(postFoldTokens * 0.9));
-		const shardResult = shardMessages(workingMessages, userMessage, {
-			maxTokens: shardBudget,
-		});
-		workingMessages = shardResult.messages;
-		optimization.shardingApplied = true;
-		optimization.shardingCompressionRatio =
-			shardResult.shardingResult.compressionRatio;
-		optimization.totalTokensSaved +=
-			shardResult.shardingResult.originalTokens -
-			shardResult.shardingResult.shardedTokens;
-	}
-
-	// ── Step 4b: Prompt Caching ───────────────────────────────────────────────
-	// Reorder into a stable cacheable prefix + volatile suffix and stamp
-	// Anthropic `cache_control` breakpoints on the prefix boundary. Also decide
-	// the token-efficient-tools beta header (worth it whenever tools exist).
-	// This is additive: if caching is disabled or the prefix is too small, the
-	// messages pass through unchanged.
-	let cachedMessages = workingMessages;
-	let useTokenEfficientTools = false;
-	{
-		const structured = structureForCaching(workingMessages, {
-			enableCaching: request.enablePromptCaching,
-		});
-		if (structured.cachingStructured) {
-			cachedMessages = structured.messages;
-			optimization.promptCachingApplied = true;
-			optimization.promptCachingPrefixTokens = structured.prefixTokens;
-		}
-		useTokenEfficientTools =
-			!!request.enablePromptCaching &&
-			shouldUseTokenEfficientTools(workingTools);
-		if (useTokenEfficientTools) {
-			optimization.tokenEfficientToolsUsed = true;
-		}
-	}
+	const {
+		messages: cachedMessages,
+		tools: workingTools,
+		optimization,
+		useTokenEfficientTools,
+		promptTokens: finalPromptTokens,
+	} = preparePipeline(request);
 
 	// ── Step 5: Model Selection & Budget Check ────────────────────────────────
-	const finalPromptTokens = workingMessages.reduce(
-		(sum, m) => sum + estimateTokens(m.content),
-		0,
-	);
 	const estimatedCost = calculateCost(
 		request.model,
 		finalPromptTokens,
@@ -426,94 +228,23 @@ export async function* orchestrateStream(
 	const requestId = crypto.randomUUID();
 	const startTime = performance.now();
 
-	// Same optimization pipeline as non-streaming
-	let workingMessages = [...request.messages];
-	const optimization: OptimizationMetrics = {
-		foldingApplied: false,
-		shardingApplied: false,
-		toolFusionApplied: false,
-		totalTokensSaved: 0,
-		totalSavingsUsd: 0,
-	};
+	// Same pipeline as the non-streaming path — literally the same function.
+	// A stage added there shows up here without another copy to maintain.
+	const {
+		messages: cachedMessages,
+		tools: workingTools,
+		optimization,
+		promptTokens,
+	} = preparePipeline(request);
 
-	// Privacy scan
-	for (const msg of workingMessages) {
-		const scan = scanPII(msg.content);
-		if (scan.blocked)
-			throw new Error("Request blocked: prompt injection detected");
-	}
-
-	// Retain Pre-Filter (same local classifier as the non-streaming path)
-	{
-		const filtered: typeof workingMessages = [];
-		let dropped = 0;
-		let tokensSaved = 0;
-		for (const msg of workingMessages) {
-			if (msg.role === "system") {
-				filtered.push(msg);
-				continue;
-			}
-			const verdict = decideRetain({ content: msg.content, role: msg.role });
-			if (verdict.retain) {
-				filtered.push(msg);
-			} else {
-				dropped++;
-				tokensSaved += estimateTokens(msg.content);
-			}
-		}
-		if (dropped > 0) {
-			workingMessages = filtered;
-			optimization.retainFilterApplied = true;
-			optimization.retainFilterDropped = dropped;
-			optimization.retainFilterTokensSaved = tokensSaved;
-			optimization.totalTokensSaved += tokensSaved;
-		}
-	}
-
-	// Folding
-	const originalTokens = workingMessages.reduce(
-		(sum, m) => sum + estimateTokens(m.content),
-		0,
-	);
-	if (request.enableFolding && originalTokens > 1000) {
-		const foldResult = foldMessages(workingMessages);
-		workingMessages = foldResult.messages;
-		optimization.foldingApplied = true;
-		optimization.foldingCompressionRatio = foldResult.metadata.compressionRatio;
-		optimization.totalTokensSaved +=
-			foldResult.metadata.originalTokens - foldResult.metadata.foldedTokens;
-	}
-
-	// Tool Gating (same as non-streaming path)
-	let workingTools = request.tools;
-	{
-		const lastUserMsg =
-			workingMessages.filter((m) => m.role === "user").pop()?.content || "";
-		const gated = gateTools(request.tools, lastUserMsg, { maxTools: 8 });
-		if (gated.removed > 0) {
-			workingTools = gated.tools;
-			optimization.toolGatingApplied = true;
-			optimization.toolGatingRemoved = gated.removed;
-		}
-	}
-
-	// Prompt Caching (same as non-streaming path)
-	let cachedMessages = workingMessages;
-	{
-		const structured = structureForCaching(workingMessages, {
-			enableCaching: request.enablePromptCaching,
-		});
-		if (structured.cachingStructured) {
-			cachedMessages = structured.messages;
-			optimization.promptCachingApplied = true;
-			optimization.promptCachingPrefixTokens = structured.prefixTokens;
-		}
-	}
-
-	const selectedModel = selectModel(request.model);
+	const selectedModel = selectModel(request.model, {
+		maxTokens: request.maxTokens,
+		needsVision: false,
+		needsStreaming: true,
+	});
 	const estimatedCost = calculateCost(
 		selectedModel,
-		workingMessages.reduce((s, m) => s + estimateTokens(m.content), 0),
+		promptTokens,
 		request.maxTokens || 512,
 	);
 	const budgetStatus = checkBudget(estimatedCost);

@@ -196,6 +196,11 @@ export interface GuardianRequest {
 	/** Enable Tool Fusion */
 	enableToolFusion?: boolean;
 	/**
+	 * Enable deterministic tool-output pruning: clear old `tool` results while
+	 * protecting the newest ones, before folding/sharding. Defaults to enabled.
+	 */
+	enableToolPruning?: boolean;
+	/**
 	 * Enable Tool Gating (lazy tool-schema loading): filters the tool catalog
 	 * down to the query-relevant subset before schemas are sent to the model.
 	 * Zero-LLM-call, sub-millisecond. No-op for catalogs <= 8 tools.
@@ -270,6 +275,12 @@ export interface OptimizationMetrics {
 	shardingCompressionRatio?: number;
 	toolFusionApplied: boolean;
 	toolFusionTokensSaved?: number;
+	/** True if old tool results were cleared by the deterministic pruner. */
+	toolPruningApplied?: boolean;
+	/** Number of tool results cleared. */
+	toolPruningCount?: number;
+	/** Tokens reclaimed by clearing old tool results. */
+	toolPruningTokensSaved?: number;
 	/** True if Tool Gating filtered the catalog before the call. */
 	toolGatingApplied?: boolean;
 	/** Number of tool schemas dropped by Tool Gating. */

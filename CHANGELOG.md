@@ -2,6 +2,51 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Deterministic tool-output pruning** (`src/core/tool-output-pruner.ts`), now a
+  pipeline stage: the newest ~15k tokens of tool results stay verbatim, older
+  ones collapse to `[Old tool result content cleared]` so the model can still
+  tell a tool ran and re-request it. No LLM, no network.
+- **A tool-heavy conversation in `bench:orchestrator`**, so the published
+  compression and latency numbers reflect the traffic the gateway actually
+  serves instead of short chats only.
+
+### Changed
+
+- **`bench:orchestrator` now calls `preparePipeline()`** instead of keeping its
+  own copy of the stage list. Its previous 2.08× figure came from a local
+  variant of the pipeline that production did not run; the bench now measures
+  what ships (1.26–1.39× on short chats, ~20.5× on a 29k-token agent transcript).
+- **`estimateTokens` is allocation-free**: one pass instead of
+  `replace().trim().split().filter()`, ~4.3× faster on large transcripts with
+  identical counts (verified against the old algorithm on ASCII, punctuation and
+  Unicode-whitespace inputs).
+- **`scanPII` no longer recompiles five regexes per message**, skips redaction
+  passes for patterns that did not match, and runs injection detection as one
+  alternation instead of ten scans. The pipeline reuses the sanitized string
+  `scanPII` already returns instead of redacting a second time.
+
+### Fixed
+
+- **The retain pre-filter dropped tool turns outright**, so the deterministic
+  pruner below it never ran and the model lost even the fact that a tool had
+  produced output. `tool` turns are now exempt from retain scoring and reclaimed
+  by pruning instead.
+- **Streaming used a degraded pipeline.** `orchestrateStream()` was a hand-copied
+  subset of `orchestrate()`, so every streaming request — and every client that
+  streams — silently skipped tool fusion, VCM sharding, memory-pack injection and
+  PII sanitization. Both transports now call one `preparePipeline()`
+  (`src/core/pipeline.ts`), so a stage added there applies to both.
+- **TUI layout overflowed after the first turn.** The transcript grew without
+  limit and pushed the chrome off-screen: hints wrapped onto a second line and
+  collided with the status row, and the footer was forced to the last row. The
+  transcript is now the only flexible row (`flexShrink: 1`, `minHeight: 0`) and
+  the fixed chrome never shrinks; hints and status truncate instead of wrapping.
+- **CLI tests never ran in CI.** `bun run test` covered only `src/core`,
+  `src/gateway` and `src/providers`, so `src/cli` regressions (including a failing
+  TUI test) shipped unnoticed. The script now includes `src/cli`.
+
 ### Changed
 
 - **Linter switched from Biome to Oxlint (OXC)** — `bun run lint` now runs
